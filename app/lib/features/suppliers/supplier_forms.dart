@@ -140,7 +140,7 @@ class _AddSupplierViewState extends State<_AddSupplierView> {
           _field(_terms, 'Payment terms (days)', type: TextInputType.number, helper: 'Invoices become due after this many days.'),
           _field(_opening, 'Opening balance (PKR)',
               type: const TextInputType.numberWithOptions(decimal: true),
-              helper: 'What we already owed this supplier before using Viola Cafe. Leave 0 if nothing.',
+              helper: 'What we already owed this supplier before using Voila. Leave 0 if nothing.',
               last: true),
         ],
       ),

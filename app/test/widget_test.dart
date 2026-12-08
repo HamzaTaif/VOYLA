@@ -8,7 +8,7 @@ void main() {
     await tester.pumpWidget(ViolaCafeApp(stateOverride: state));
     await tester.pumpAndSettle();
 
-    expect(find.text('Viola Cafe'), findsOneWidget);
+    expect(find.text('Voila'), findsOneWidget);
     expect(find.text('Sign In'), findsOneWidget);
     expect(find.text('Owner'), findsOneWidget);
     expect(find.text('Manager'), findsOneWidget);

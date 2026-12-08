@@ -93,7 +93,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Viola Cafe', style: ViolaType.heading24),
+                              Text('Voila', style: ViolaType.heading24),
                               Text('Taste The Moments • Owner & Manager', style: ViolaType.body14),
                             ],
                           ),

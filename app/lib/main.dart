@@ -71,7 +71,7 @@ class _ViolaAppState extends State<ViolaCafeApp> {
             : LoginScreen(key: const ValueKey('login'), state: _state));
 
     return MaterialApp(
-      title: 'Viola Cafe',
+      title: 'Voila',
       debugShowCheckedModeBanner: false,
       scrollBehavior: const _ViolaScrollBehavior(),
       theme: buildViolaTheme(),

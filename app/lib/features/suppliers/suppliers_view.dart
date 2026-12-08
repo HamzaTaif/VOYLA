@@ -681,7 +681,7 @@ class _SuppliersViewState extends State<SuppliersView> {
       case 'return':
         return (title: 'Purchase return', detail: desc.replaceFirst('Purchase Return: ', ''));
       default:
-        return (title: 'Opening balance', detail: 'Owed before Viola Cafe was used');
+        return (title: 'Opening balance', detail: 'Owed before Voila was used');
     }
   }
 

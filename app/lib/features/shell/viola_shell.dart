@@ -307,7 +307,7 @@ class _ViolaShellState extends State<ViolaShell> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  const Text('Viola Cafe', style: ViolaType.title20),
+                                  const Text('Voila', style: ViolaType.title20),
                                   if (branch != null)
                                     Text(branch['name'].toString(), style: ViolaType.caption12.copyWith(color: ViolaColors.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
                                 ],
@@ -505,7 +505,7 @@ class _ViolaShellState extends State<ViolaShell> {
                 children: [
                   ViolaLogo(size: 30, radius: ViolaRadius.sm),
                   SizedBox(width: ViolaSpace.s8),
-                  Text('Viola Cafe', style: ViolaType.title20),
+                  Text('Voila', style: ViolaType.title20),
                 ],
               ),
         actions: [

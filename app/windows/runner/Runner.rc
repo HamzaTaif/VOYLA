@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "Viola Cafe" "\0"
-            VALUE "FileDescription", "Viola Cafe" "\0"
+            VALUE "CompanyName", "Voila" "\0"
+            VALUE "FileDescription", "Voila" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "viola_cafe_app" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Viola Cafe. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Voila. All rights reserved." "\0"
             VALUE "OriginalFilename", "viola_cafe_app.exe" "\0"
-            VALUE "ProductName", "Viola Cafe" "\0"
+            VALUE "ProductName", "Voila" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
