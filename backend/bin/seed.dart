@@ -6,14 +6,14 @@ import 'package:viola_cafe_backend/services/accounting_service.dart';
 
 /// Seeds realistic Pakistani café data for Viola Cafe Specialty Coffee & Bistro (Peshawar + Islamabad)
 /// and generates downloadable Excel templates in `../templates/`.
-Future<void> seedDatabase(AppContext ctx, {String? templatesDir}) async {
+Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTemplates = true}) async {
   final db = ctx.db;
   final sec = ctx.security;
 
   final existing = await db.queryOne('SELECT id FROM businesses LIMIT 1');
   if (existing != null) {
     stdout.writeln('Database already seeded (business id=${existing['id']}).');
-    _writeTemplates(ctx, templatesDir);
+    if (writeTemplates) _writeTemplates(ctx, templatesDir);
     return;
   }
 
@@ -482,7 +482,7 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir}) async {
   });
 
   stdout.writeln('Seeded Viola Cafe database successfully!');
-  _writeTemplates(ctx, templatesDir);
+  if (writeTemplates) _writeTemplates(ctx, templatesDir);
 }
 
 void _writeTemplates(AppContext ctx, String? templatesDir) {
@@ -499,9 +499,19 @@ Future<void> main(List<String> args) async {
   final config = AppConfig.fromEnv();
   final db = await Database.connect(config);
   try {
-    await db.runMigrations('migrations');
+    final migrationsDir = Directory('migrations').existsSync()
+        ? 'migrations'
+        : (Directory('backend/migrations').existsSync() ? 'backend/migrations' : 'migrations');
+    await db.runMigrations(migrationsDir);
     final ctx = AppContext.create(config, db);
-    await seedDatabase(ctx);
+    final templatesDir = Directory('../templates').existsSync()
+        ? '../templates'
+        : (Directory('templates').existsSync() ? 'templates' : null);
+    await seedDatabase(
+      ctx,
+      templatesDir: templatesDir,
+      writeTemplates: templatesDir != null,
+    );
   } finally {
     await db.close();
   }

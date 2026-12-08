@@ -11,14 +11,24 @@ Future<void> main(List<String> args) async {
   final db = await Database.connect(config);
 
   stdout.writeln('Running PostgreSQL migrations...');
-  final applied = await db.runMigrations('migrations');
+  final migrationsDir = Directory('migrations').existsSync()
+      ? 'migrations'
+      : (Directory('backend/migrations').existsSync() ? 'backend/migrations' : 'migrations');
+  final applied = await db.runMigrations(migrationsDir);
   if (applied.isNotEmpty) {
     stdout.writeln('Applied migrations: ${applied.join(', ')}');
   }
 
   final ctx = AppContext.create(config, db);
-  if (args.contains('--seed')) {
-    await seedDatabase(ctx);
+  if (args.contains('--seed') || config.autoSeed) {
+    final templatesDir = Directory('../templates').existsSync()
+        ? '../templates'
+        : (Directory('templates').existsSync() ? 'templates' : null);
+    await seedDatabase(
+      ctx,
+      templatesDir: templatesDir,
+      writeTemplates: templatesDir != null,
+    );
   }
 
   // Start background KPRA durable retry worker

@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: viola-cafe-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: AUTO_SEED
+        value: "true"
+      - key: KPRA_ROUTE_MODE
+        value: "simulator"
+      - key: PUBLIC_BASE_URL
+        sync: false

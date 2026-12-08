@@ -17,6 +17,7 @@ class AppConfig {
   final String kpraCreditNoteUrl;
   final String kpraSimulatorUrl;
   final String publicBaseUrl;
+  final bool autoSeed;
 
   const AppConfig({
     required this.host,
@@ -35,12 +36,14 @@ class AppConfig {
     required this.kpraCreditNoteUrl,
     required this.kpraSimulatorUrl,
     required this.publicBaseUrl,
+    this.autoSeed = false,
   });
 
   factory AppConfig.fromEnv([Map<String, String>? override]) {
     final env = <String, String>{...Platform.environment};
-    final dotEnvFile = File('.env');
-    if (dotEnvFile.existsSync()) {
+    for (final path in const ['.env', '../.env']) {
+      final dotEnvFile = File(path);
+      if (!dotEnvFile.existsSync()) continue;
       for (final line in dotEnvFile.readAsLinesSync()) {
         final trimmed = line.trim();
         if (trimmed.isEmpty || trimmed.startsWith('#')) continue;
@@ -55,15 +58,57 @@ class AppConfig {
     }
     if (override != null) env.addAll(override);
 
+    var pgHost = env['PG_HOST'] ?? '127.0.0.1';
+    var pgPort = int.tryParse(env['PG_PORT'] ?? '') ?? 5432;
+    var pgDatabase = env['PG_DATABASE'] ?? 'viola_cafe';
+    var pgUser = env['PG_USER'] ?? 'viola';
+    var pgPassword = env['PG_PASSWORD'] ?? 'viola_dev_pass';
+    var pgSsl = (env['PG_SSL'] ?? 'false').toLowerCase() == 'true';
+
+    final dbUrl = env['DATABASE_URL'] ?? env['PG_CONNECTION_STRING'];
+    if (dbUrl != null && dbUrl.trim().isNotEmpty) {
+      final uri = Uri.parse(dbUrl.trim());
+      if (uri.host.isNotEmpty) pgHost = uri.host;
+      if (uri.hasPort) pgPort = uri.port;
+      if (uri.pathSegments.isNotEmpty && uri.pathSegments.first.isNotEmpty) {
+        pgDatabase = uri.pathSegments.first;
+      }
+      if (uri.userInfo.isNotEmpty) {
+        final sep = uri.userInfo.indexOf(':');
+        if (sep >= 0) {
+          pgUser = Uri.decodeComponent(uri.userInfo.substring(0, sep));
+          pgPassword = Uri.decodeComponent(uri.userInfo.substring(sep + 1));
+        } else {
+          pgUser = Uri.decodeComponent(uri.userInfo);
+        }
+      }
+      final sslMode = uri.queryParameters['sslmode']?.toLowerCase();
+      if (sslMode == 'require' || sslMode == 'verify-full' || sslMode == 'verify-ca') {
+        pgSsl = true;
+      } else if (sslMode == 'disable') {
+        pgSsl = false;
+      }
+    }
+
+    // Explicit test/caller overrides take precedence over DATABASE_URL
+    if (override != null) {
+      if (override.containsKey('PG_HOST')) pgHost = override['PG_HOST']!;
+      if (override.containsKey('PG_PORT')) pgPort = int.tryParse(override['PG_PORT']!) ?? pgPort;
+      if (override.containsKey('PG_DATABASE')) pgDatabase = override['PG_DATABASE']!;
+      if (override.containsKey('PG_USER')) pgUser = override['PG_USER']!;
+      if (override.containsKey('PG_PASSWORD')) pgPassword = override['PG_PASSWORD']!;
+      if (override.containsKey('PG_SSL')) pgSsl = override['PG_SSL']!.toLowerCase() == 'true';
+    }
+
     return AppConfig(
       host: env['HOST'] ?? '0.0.0.0',
       port: int.tryParse(env['PORT'] ?? '') ?? 8080,
-      pgHost: env['PG_HOST'] ?? '127.0.0.1',
-      pgPort: int.tryParse(env['PG_PORT'] ?? '') ?? 5432,
-      pgDatabase: env['PG_DATABASE'] ?? 'viola_cafe',
-      pgUser: env['PG_USER'] ?? 'viola',
-      pgPassword: env['PG_PASSWORD'] ?? 'viola_dev_pass',
-      pgSsl: (env['PG_SSL'] ?? 'false').toLowerCase() == 'true',
+      pgHost: pgHost,
+      pgPort: pgPort,
+      pgDatabase: pgDatabase,
+      pgUser: pgUser,
+      pgPassword: pgPassword,
+      pgSsl: pgSsl,
       jwtSecret: env['JWT_SECRET'] ?? 'viola_cafe_dev_jwt_secret_change_in_prod_2026',
       jwtTtlHours: int.tryParse(env['JWT_TTL_HOURS'] ?? '') ?? 24,
       kpraRouteMode: env['KPRA_ROUTE_MODE'] ?? 'simulator',
@@ -72,6 +117,7 @@ class AppConfig {
       kpraCreditNoteUrl: env['KPRA_CREDIT_NOTE_URL'] ?? 'https://kpra.gov.pk/api/kpra-credit-note',
       kpraSimulatorUrl: env['KPRA_SIMULATOR_URL'] ?? 'http://127.0.0.1:8099',
       publicBaseUrl: env['PUBLIC_BASE_URL'] ?? 'http://localhost:8080',
+      autoSeed: (env['AUTO_SEED'] ?? 'false').toLowerCase() == 'true',
     );
   }
 }

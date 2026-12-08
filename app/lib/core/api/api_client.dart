@@ -14,6 +14,10 @@ class ApiError implements Exception {
 }
 
 class ViolaApiClient {
+  /// Allows Render/free-tier backends enough time to wake from cold start.
+  static const _requestTimeout = Duration(seconds: 50);
+  static const _bytesTimeout = Duration(seconds: 60);
+
   String baseUrl;
   String? token;
   final http.Client _http;
@@ -34,14 +38,14 @@ class ViolaApiClient {
   Future<Map<String, dynamic>> get(String path) async {
     final resp = await _http
         .get(Uri.parse('$normalizedBaseUrl$path'), headers: _headers(json: false))
-        .timeout(const Duration(seconds: 12));
+        .timeout(_requestTimeout);
     return _decode(resp);
   }
 
   Future<Uint8List> getBytes(String path) async {
     final resp = await _http
         .get(Uri.parse('$normalizedBaseUrl$path'), headers: _headers(json: false))
-        .timeout(const Duration(seconds: 20));
+        .timeout(_bytesTimeout);
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return resp.bodyBytes;
     }
@@ -56,7 +60,7 @@ class ViolaApiClient {
           headers: _headers(),
           body: jsonEncode(body ?? const {}),
         )
-        .timeout(const Duration(seconds: 15));
+        .timeout(_requestTimeout);
     return _decode(resp);
   }
 
@@ -67,7 +71,7 @@ class ViolaApiClient {
           headers: _headers(),
           body: jsonEncode(body),
         )
-        .timeout(const Duration(seconds: 15));
+        .timeout(_requestTimeout);
     return _decode(resp);
   }
 
@@ -78,7 +82,7 @@ class ViolaApiClient {
           headers: _headers(),
           body: jsonEncode(body),
         )
-        .timeout(const Duration(seconds: 15));
+        .timeout(_requestTimeout);
     return _decode(resp);
   }
 
