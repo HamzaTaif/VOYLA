@@ -1,0 +1,134 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Viola Cafe: Owner and Manager One-Page Guide</title><style>@page{size:A4;margin:12mm}
+*{box-sizing:border-box;font-family:'Source Sans 3','Segoe UI',system-ui,sans-serif}
+body{margin:0 auto;max-width:900px;padding:16px;color:#26231f;background:#fbf9f5;font-size:12px;line-height:1.4}
+h1{font-size:20px;margin:0 0 8px;color:#1b5e3b}
+h2{font-size:14px;margin:12px 0 4px;padding-bottom:2px;border-bottom:1px solid #ddd6cb;color:#26231f}
+ol,ul{margin:0;padding-left:18px}li{margin-bottom:2px}
+code{background:#eee9df;padding:0 4px;border-radius:4px;font-size:11px}
+table{width:100%;border-collapse:collapse;margin:4px 0;font-size:11px}
+th,td{border:1px solid #ddd6cb;padding:3px 6px;text-align:left;vertical-align:top}th{background:#f1ece2}
+p{margin:4px 0}</style></head><body><h1>Viola Cafe: Owner and Manager One-Page Guide</h1>
+<p>Currency: PKR. Times and report dates use Pakistan time (PKT). Only two people sign in: the <strong>Owner</strong> and the <strong>Manager</strong>. There is no customer QR menu, self-ordering or public ordering in this deployment.</p>
+<h2>1. Sign in (Windows PC and phone)</h2>
+<ol>
+<li>Open <strong>Viola Cafe</strong> on the Windows PC or the Android/iOS phone.</li>
+<li>Use <strong>Server address</strong> on the sign-in screen once, and enter the café's HTTPS address. Every device must use the same address.</li>
+<li>Enter your username and password, then press <strong>Sign in</strong>. Both roles open on <strong>Overview</strong>.</li>
+<li>Owner: runs the business and decides what the Manager may do (<strong>Settings → Access</strong>).</li>
+<li>Manager: runs the day with the permissions the Owner has given. Anything not allowed is hidden in the app and refused by the server.</li>
+<li>Development logins only: <code>owner</code> / <code>owner123</code>, <code>manager</code> / <code>manager123</code>. Change both passwords before opening.</li>
+</ol>
+<h2>2. Where things are</h2>
+<table>
+<thead>
+<tr>
+<th>Desktop sidebar</th>
+<th>Phone</th>
+<th>What is inside</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Overview</td>
+<td>Home</td>
+<td>Net sales, bills, average bill, hourly or daily chart, <strong>Needs attention</strong>, recent sales, best sellers</td>
+</tr>
+<tr>
+<td>Sales → Sell, Menu and prices</td>
+<td>Sales</td>
+<td>Billing, orders, cash shift; menu and prices</td>
+</tr>
+<tr>
+<td>Operations → Tables, Kitchen</td>
+<td>More</td>
+<td>Tables and reservations; New / Preparing / Ready queue</td>
+</tr>
+<tr>
+<td>Stock</td>
+<td>More</td>
+<td>Ingredients, purchases received, waste, counts, recipes</td>
+</tr>
+<tr>
+<td>Purchasing → Suppliers, Invoices, Excel imports</td>
+<td>More</td>
+<td>Supplier ledger and vouchers; invoices; the two Excel imports</td>
+</tr>
+<tr>
+<td>Accounts → Profit and expenses, KPRA invoices</td>
+<td>More</td>
+<td>Profit, expenses, cashbook, ledger; KPRA queue</td>
+</tr>
+<tr>
+<td>Reports</td>
+<td>Reports</td>
+<td>Hourly sales, best sellers and payments, sales summary, food cost and waste</td>
+</tr>
+<tr>
+<td>Settings</td>
+<td>More</td>
+<td>Owner only: Business, KPRA connection, Printers, Access. Everyone: Offline sync, Excel templates</td>
+</tr>
+</tbody>
+</table>
+<h2>3. Make a sale (Sales → Sell)</h2>
+<ol>
+<li>Open a cash shift first: <strong>Sales → Shift → Open shift</strong>, enter the starting cash.</li>
+<li>Search the menu or pick a category, then tap an item. Choose size and extras. Use <strong>+</strong> and <strong>−</strong> in the cart.</li>
+<li>Dine-in, table, customer, notes and discount are behind <strong>Order details</strong>.</li>
+<li>To serve another guest, press <strong>New order</strong> (separate cart). <strong>Hold order for later (F8)</strong> keeps a cart; <strong>Orders → Resume</strong> brings it back.</li>
+<li>Press <strong>Pay</strong> (or <strong>F9</strong>). Choose Cash, Card Terminal, JazzCash, EasyPaisa or Bank Transfer, or turn on <strong>Split payment</strong>. If the payment fails the cart stays as it was.</li>
+<li>No internet? The sale is saved on the device and shows <strong>Waiting to sync</strong>. It uploads once, when the connection returns.</li>
+</ol>
+<h2>4. Receipt, print and KPRA status</h2>
+<p>After payment a dialog shows three separate lines:
+- <strong>Sale saved</strong>: the bill number. This is already final.
+- <strong>Printer</strong>: Printed, Simulated, or Failed. If it failed, fix paper or cable and press <strong>Retry print</strong>. It reprints the same sale. Never ring the order again.
+- <strong>KPRA</strong>: Queued, Sent, Confirmed or Failed. Press <strong>Send to KPRA now</strong> or <strong>Retry KPRA</strong>; failed invoices also retry on their own.</p>
+<p>Reprint later: <strong>Sales → Orders</strong>, open the bill, <strong>Reprint</strong> (80 mm or 58 mm). Reprints say DUPLICATE. Void or refund: <strong>Refund or void</strong>, give a reason; a user with approval permission confirms with a PIN. The KPRA verification QR stays on every receipt.</p>
+<h2>5. Close a shift</h2>
+<p><strong>Sales → Shift → Close shift</strong>. Count the drawer and enter the actual cash. Viola Cafe shows opening cash + cash sales + cash in − cash out = expected cash, then the difference, and totals by payment method. Use <strong>Cash in or out</strong> during the day for drops and petty cash.</p>
+<h2>6. Reports on the phone</h2>
+<ol>
+<li><strong>Home</strong> shows today's net sales, bills and average bill, then the chart and short rows for low stock, overdue supplier invoices and KPRA items. Tap a row to open that record.</li>
+<li><strong>Reports</strong> opens a list. Choose <strong>Hourly sales</strong>, pick a date, tap an hour bar, then tap the bills.</li>
+<li><strong>Best sellers and payments</strong> shows horizontal bars. Change the date range at the top and tap a row for its bills.</li>
+<li><strong>Hourly sales → Export to Excel</strong> downloads one row per date and hour.
+<strong>Net sales</strong> is sales before sales tax, after discounts and refunds. A refund is taken off the original sale's date. Seeded demo bills are labelled <strong>Demo data</strong>.</li>
+</ol>
+<h2>7. Excel imports (Purchasing → Excel imports)</h2>
+<p>Three steps for both imports: <strong>Choose file → Review → Confirm</strong>.
+- <strong>Review</strong> lists what will import, and every problem with its <strong>exact Excel row number</strong> (duplicate invoice, unknown ingredient, wrong unit). Fix the file in Excel and press <strong>Upload corrected file</strong>. Nothing is saved until you press <strong>Confirm</strong>; a green <strong>Import saved</strong> message follows.
+- Your own column names? Match each column in the mapping step.
+- Templates: <strong>Settings → Excel templates</strong>, or the <code>templates/</code> folder.</p>
+<table>
+<thead>
+<tr>
+<th>Template</th>
+<th>Used for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>viola_cafe_supplier_invoice_template.xlsx</code></td>
+<td>Supplier invoices (Purchasing → Excel imports)</td>
+</tr>
+<tr>
+<td><code>viola_cafe_recipes_template.xlsx</code></td>
+<td>Recipes (Purchasing → Excel imports)</td>
+</tr>
+<tr>
+<td><code>viola_cafe_menu_template.xlsx</code></td>
+<td>Menu preparation</td>
+</tr>
+<tr>
+<td><code>viola_cafe_opening_stock_template.xlsx</code></td>
+<td>Opening stock</td>
+</tr>
+<tr>
+<td><code>viola_cafe_opening_supplier_balances_template.xlsx</code></td>
+<td>Opening supplier balances</td>
+</tr>
+</tbody>
+</table>
+<h2>8. Supplier ledger</h2>
+<p><strong>Purchasing → Suppliers</strong>: pick a supplier, filter, tap any row to open its voucher, then <strong>Back to ledger</strong>; the supplier, filter and scroll position are kept. <strong>Supplier balance</strong> is everything owed to that supplier. <strong>Invoice balance</strong> is what remains on one invoice.</p></body></html>

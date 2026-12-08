@@ -1,0 +1,791 @@
+import 'package:flutter/material.dart';
+import 'package:viola_shared/viola_shared.dart';
+import '../../core/files/save_file.dart';
+import '../../core/format/labels.dart';
+import '../../core/state/app_state.dart';
+import '../../core/theme/viola_theme.dart';
+import '../../core/widgets/charts.dart';
+import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/date_range_bar.dart';
+import 'bills_list.dart';
+
+class _Report {
+  final String id;
+  final String label;
+  final String blurb;
+  final IconData icon;
+  const _Report(this.id, this.label, this.blurb, this.icon);
+}
+
+/// Reports. Every figure is net sales as defined by the server (excluding sales tax, after
+/// refunds), so the cards, charts, tables and Excel exports on this page always agree.
+class ReportsScreen extends StatefulWidget {
+  final ViolaAppState state;
+  const ReportsScreen({super.key, required this.state});
+
+  @override
+  State<ReportsScreen> createState() => _ReportsScreenState();
+}
+
+class _ReportsScreenState extends State<ReportsScreen> {
+  static const _all = [
+    _Report('hourly', 'Hourly sales', 'Sales for each hour of each day', Icons.schedule_outlined),
+    _Report('best_sellers', 'Best sellers and payments', 'What sold, and how it was paid', Icons.leaderboard_outlined),
+    _Report('sales', 'Sales summary', 'Totals, discounts, refunds, tax, and daily figures', Icons.summarize_outlined),
+    _Report('cost', 'Food cost and waste', 'Cost of ingredients used against net sales', Icons.scale_outlined),
+  ];
+
+  String _section = 'hourly';
+  DateRangeValue _range = DateRangeValue.lastDays(7);
+  int _lastNavId = 0;
+
+  Map<String, dynamic>? _hourly;
+  Map<String, dynamic>? _sales;
+  Map<String, dynamic>? _cost;
+  bool _loading = true;
+  String? _error;
+  String? _loadedKey;
+
+  // Hourly selection (phone: the chosen date; desktop: highlighted cell)
+  String? _selDate;
+  int? _selHour;
+  bool _exporting = false;
+
+  ViolaAppState get s => widget.state;
+
+  List<_Report> get _visible => [
+        for (final r in _all)
+          if (r.id == 'cost' ? s.hasPerm(Permissions.reportsInventory) : s.hasPerm(Permissions.reportsSales)) r,
+      ];
+
+  @override
+  void initState() {
+    super.initState();
+    s.navRequest.addListener(_onNav);
+    _onNav();
+    if (_visible.isNotEmpty && !_visible.any((r) => r.id == _section)) _section = _visible.first.id;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    s.navRequest.removeListener(_onNav);
+    super.dispose();
+  }
+
+  void _onNav() {
+    final req = s.navRequest.value;
+    if (req == null || req.screen != 'reports' || req.id == _lastNavId) return;
+    _lastNavId = req.id;
+    if (req.section != null && _visible.any((r) => r.id == req.section)) _section = req.section!;
+    final f = req.args['from_date']?.toString();
+    final t = req.args['to_date']?.toString();
+    if (f != null && t != null) _range = DateRangeValue(f, t, 'custom');
+    if (mounted) {
+      setState(() {});
+      _load();
+    }
+  }
+
+  Future<void> _load({bool force = true}) async {
+    final key = '$_section|${_range.query}';
+    if (!force && key == _loadedKey) return;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      switch (_section) {
+        case 'hourly':
+          _hourly = await s.api.get('/api/reports/hourly?${_range.query}');
+          final dates = _hourlyDates();
+          if (_selDate == null || !dates.contains(_selDate)) {
+            _selDate = dates.isEmpty ? null : dates.last;
+            _selHour = null;
+          }
+        case 'cost':
+          _cost = await s.api.get('/api/reports/food-cost?${_range.query}');
+        default:
+          _sales = await s.api.get('/api/reports/sales?${_range.query}');
+      }
+      _loadedKey = key;
+    } catch (e) {
+      _error = e.toString();
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _select(String id) {
+    setState(() => _section = id);
+    _load();
+  }
+
+  void _setRange(DateRangeValue r) {
+    setState(() => _range = r);
+    _load();
+  }
+
+  List<String> _hourlyDates() {
+    final by = (_hourly?['by_date'] as List? ?? []).cast<Map<String, dynamic>>();
+    return [for (final d in by) d['business_date'].toString()]..sort();
+  }
+
+  Future<void> _exportHourly() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await s.api.getBytes('/api/reports/hourly/export.xlsx?${_range.query}');
+      final msg = await saveBytesAs('hourly-sales_${_range.from}_to_${_range.to}.xlsx', bytes);
+      if (mounted && msg != null) showToast(context, msg);
+    } catch (e) {
+      if (mounted) showToast(context, 'Export failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reports = _visible;
+    if (reports.isEmpty) {
+      return const EmptyStatePanel(
+        icon: Icons.lock_outline,
+        title: 'No reports for this account',
+        message: 'Ask the Owner to turn on report access in Settings → Access.',
+      );
+    }
+    final current = reports.firstWhere((r) => r.id == _section, orElse: () => reports.first);
+    final phone = isPhoneWidth(context);
+    final gutter = pageGutter(context);
+
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s16, gutter, ViolaSpace.s12),
+      child: PageHeader(
+        title: current.label,
+        subtitle: current.blurb,
+        primaryAction: current.id == 'hourly'
+            ? ElevatedButton.icon(
+                onPressed: _exporting || _loading ? null : _exportHourly,
+                icon: _exporting
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Icon(Icons.download_outlined, size: 20),
+                label: Text(_exporting ? 'Exporting…' : 'Export to Excel'),
+              )
+            : null,
+      ),
+    );
+
+    final controls = Padding(
+      padding: EdgeInsets.symmetric(horizontal: gutter),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (phone) ...[
+            DropdownButtonFormField<String>(
+              initialValue: current.id,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Report'),
+              items: [for (final r in reports) DropdownMenuItem(value: r.id, child: Text(r.label))],
+              onChanged: (v) => v == null ? null : _select(v),
+            ),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
+          DateRangeBar(value: _range, onChanged: _setRange),
+          const SizedBox(height: ViolaSpace.s8),
+          Text(_range.label, style: ViolaType.body16Semi),
+          const SizedBox(height: ViolaSpace.s12),
+        ],
+      ),
+    );
+
+    Widget content;
+    // On a phone the header and date controls scroll away with the report, so the chart gets the screen.
+    final Widget body = switch (_section) {
+      'hourly' => _hourlyView(phone),
+      'best_sellers' => _bestView(),
+      'cost' => _costView(),
+      _ => _salesView(),
+    };
+    if (_loading && _loadedKey == null) {
+      content = const Center(child: CircularProgressIndicator());
+    } else if (_error != null) {
+      content = ErrorRetryPanel(message: _error!, onRetry: _load);
+    } else {
+      content = ListView(
+        padding: phone
+            ? const EdgeInsets.only(bottom: ViolaSpace.s32)
+            : EdgeInsets.fromLTRB(gutter, ViolaSpace.s4, gutter, ViolaSpace.s32),
+        children: [
+          if (phone) header,
+          if (phone) controls,
+          if (_loading) const Padding(padding: EdgeInsets.only(bottom: ViolaSpace.s8), child: LinearProgressIndicator()),
+          if (phone) Padding(padding: EdgeInsets.symmetric(horizontal: gutter), child: body) else body,
+        ],
+      );
+    }
+
+    if (phone) {
+      if (_loading && _loadedKey == null || _error != null) {
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, controls, Expanded(child: content)]);
+      }
+      return content;
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 240,
+          child: ListView(
+            padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s16, ViolaSpace.s8, ViolaSpace.s16),
+            children: [
+              const Padding(
+                padding: EdgeInsets.only(bottom: ViolaSpace.s8),
+                child: Text('Reports', style: ViolaType.heading24),
+              ),
+              for (final r in reports)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: ViolaSpace.s4),
+                  child: Material(
+                    color: r.id == current.id ? ViolaColors.primaryTint : Colors.transparent,
+                    borderRadius: BorderRadius.circular(ViolaRadius.md),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(ViolaRadius.md),
+                      onTap: () => _select(r.id),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 48),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
+                          child: Row(
+                            children: [
+                              Icon(r.icon, size: 20, color: r.id == current.id ? ViolaColors.primary : ViolaColors.muted),
+                              const SizedBox(width: ViolaSpace.s12),
+                              Expanded(
+                                child: Text(
+                                  r.label,
+                                  style: r.id == current.id
+                                      ? ViolaType.body14Bold.copyWith(color: ViolaColors.primary)
+                                      : ViolaType.body14Semi,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [header, controls, Expanded(child: content)])),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ Hourly
+
+  Widget _hourlyView(bool phone) {
+    final by = (_hourly?['by_date'] as List? ?? []).cast<Map<String, dynamic>>();
+    if (by.isEmpty) {
+      return const EmptyStatePanel(
+        icon: Icons.schedule_outlined,
+        title: 'No sales in these dates',
+        message: 'Pick a different date range to see hourly sales.',
+      );
+    }
+    final dates = _hourlyDates();
+    final byDate = {for (final d in by) d['business_date'].toString(): d};
+    var minH = 8, maxH = 22;
+    final cells = <String, Map<int, ({int net, int bills})>>{};
+    for (final d in by) {
+      final m = <int, ({int net, int bills})>{};
+      for (final h in (d['hours'] as List).cast<Map<String, dynamic>>()) {
+        final hr = toInt(h['hour']);
+        if (hr < minH) minH = hr;
+        if (hr > maxH) maxH = hr;
+        m[hr] = (net: toInt(h['net_sales_paisa']), bills: toInt(h['order_count']));
+      }
+      cells[d['business_date'].toString()] = m;
+    }
+    final hours = [for (var h = minH; h <= maxH; h++) h];
+    final totalNet = by.fold<int>(0, (a, d) => a + toInt(d['day_net_sales_paisa']));
+    final totalBills = by.fold<int>(0, (a, d) => a + toInt(d['day_order_count']));
+
+    void openBills(String date, int hour) => showBillsDialog(
+          context,
+          s,
+          title: 'Bills: ${formatDayShort(date)}, ${formatHourWindow(hour)}',
+          subtitle: formatDay(date),
+          query: 'business_date=$date&hour=$hour',
+        );
+
+    final definition = Padding(
+      padding: const EdgeInsets.only(top: ViolaSpace.s12),
+      child: Text(
+        (_hourly?['definition'] ?? '').toString(),
+        style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+      ),
+    );
+
+    if (phone) {
+      final date = _selDate ?? dates.last;
+      final idx = dates.indexOf(date);
+      final day = byDate[date]!;
+      final hourMap = cells[date] ?? {};
+      final points = [
+        for (final h in hours)
+          ChartPoint(
+            key: '$date#$h',
+            label: formatHourShort(h).replaceAll(' ', ''),
+            detail: '${formatDayShort(date)}, ${formatHourWindow(h)}',
+            valuePaisa: hourMap[h]?.net ?? 0,
+            count: hourMap[h]?.bills ?? 0,
+          ),
+      ];
+      final selIdx = _selHour == null ? null : hours.indexOf(_selHour!);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ViolaPanel(
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: 'Earlier date',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: idx > 0 ? () => setState(() { _selDate = dates[idx - 1]; _selHour = null; }) : null,
+                  icon: const Icon(Icons.chevron_left_outlined),
+                ),
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: date,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Date'),
+                    items: [for (final d in dates.reversed) DropdownMenuItem(value: d, child: Text(formatDayShort(d)))],
+                    onChanged: (v) => setState(() { _selDate = v; _selHour = null; }),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Later date',
+                  constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                  onPressed: idx < dates.length - 1 ? () => setState(() { _selDate = dates[idx + 1]; _selHour = null; }) : null,
+                  icon: const Icon(Icons.chevron_right_outlined),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          ViolaPanel(
+            title: 'Net sales by hour, ${formatDayShort(date)}',
+            trailing: selIdx != null && selIdx >= 0 && points[selIdx].count > 0
+                ? TextButton(onPressed: () => openBills(date, _selHour!), child: const Text('View bills'))
+                : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                BarChart(
+                  points: points,
+                  selectedIndex: selIdx != null && selIdx >= 0 ? selIdx : null,
+                  onSelect: (i) => setState(() => _selHour = hours[i]),
+                  height: 180,
+                ),
+                const SizedBox(height: ViolaSpace.s8),
+                Text(
+                  '${billCount(toInt(day['day_order_count']))} • Net sales ${formatPkr(day['day_net_sales_paisa'])}',
+                  style: ViolaType.body14Semi,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          ViolaPanel(
+            title: 'Hours on ${formatDayShort(date)}',
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                for (final h in (day['hours'] as List).cast<Map<String, dynamic>>()) ...[
+                  InkWell(
+                    onTap: () => openBills(date, toInt(h['hour'])),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 56),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(formatHourWindow(toInt(h['hour'])), style: ViolaType.body14Semi),
+                                  Text(billCount(toInt(h['order_count'])), style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                                ],
+                              ),
+                            ),
+                            Text(formatPkr(h['net_sales_paisa']), style: ViolaType.amount14()),
+                            const Icon(Icons.chevron_right_outlined, size: 18, color: ViolaColors.muted),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                ],
+              ],
+            ),
+          ),
+          definition,
+        ],
+      );
+    }
+
+    // Desktop: date x hour heat map + detail table
+    final detailRows = <Map<String, dynamic>>[
+      for (final d in by.reversed)
+        for (final h in (d['hours'] as List).cast<Map<String, dynamic>>()) h,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ViolaPanel(
+          title: 'Net sales by date and hour',
+          trailing: Text(
+            '${dates.length} ${dates.length == 1 ? 'date' : 'dates'} • ${billCount(totalBills)} • ${formatPkr(totalNet)}',
+            style: ViolaType.body14Semi,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              HourHeatmap(
+                dates: dates,
+                hours: hours,
+                cells: cells,
+                selectedDate: _selDate,
+                selectedHour: _selHour,
+                onSelect: (d, h) {
+                  setState(() {
+                    _selDate = d;
+                    _selHour = h;
+                  });
+                  openBills(d, h);
+                },
+              ),
+              const SizedBox(height: ViolaSpace.s8),
+              Text(
+                'Select a cell to open the bills for that date and hour. Darker green means higher net sales. Hours: a = AM, p = PM.',
+                style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ViolaSpace.s16),
+        ViolaPanel(
+          title: 'Detail',
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              const ViolaTableHeader(children: [
+                Expanded(flex: 2, child: Text('Date', style: ViolaType.caption12Semi)),
+                Expanded(flex: 2, child: Text('Hour', style: ViolaType.caption12Semi)),
+                Expanded(child: Text('Bills', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
+                Expanded(flex: 2, child: Text('Net sales', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
+                Expanded(flex: 2, child: Text('Discount', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
+                Expanded(flex: 2, child: Text('Tax', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
+                SizedBox(width: 24),
+              ]),
+              for (final h in detailRows)
+                InkWell(
+                  onTap: () => openBills(h['business_date'].toString(), toInt(h['hour'])),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 40),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
+                      child: Row(
+                        children: [
+                          Expanded(flex: 2, child: Text(formatDayShort(h['business_date']), style: ViolaType.body14)),
+                          Expanded(flex: 2, child: Text(formatHourWindow(toInt(h['hour'])), style: ViolaType.body14)),
+                          Expanded(child: Text('${toInt(h['order_count'])}', textAlign: TextAlign.right, style: ViolaType.amount14(bold: false))),
+                          Expanded(flex: 2, child: Text(formatPkr(h['net_sales_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
+                          Expanded(flex: 2, child: Text(formatPkr(h['discount_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14(bold: false))),
+                          Expanded(flex: 2, child: Text(formatPkr(h['tax_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14(bold: false))),
+                          const SizedBox(width: 24, child: Icon(Icons.chevron_right_outlined, size: 18, color: ViolaColors.muted)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        definition,
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ Best sellers & payments
+
+  Widget _bestView() {
+    final best = [...(_sales?['best_sellers'] as List? ?? []).cast<Map<String, dynamic>>()]
+      ..sort((x, y) => toInt(y['net_item_sales_paisa']).compareTo(toInt(x['net_item_sales_paisa'])));
+    final pay = (_sales?['payment_breakdown'] as List? ?? []).cast<Map<String, dynamic>>();
+    final bestPanel = ViolaPanel(
+      title: 'Best sellers by net sales',
+      child: best.isEmpty
+          ? const Text('No items sold in these dates.', style: ViolaType.body14)
+          : HorizontalBars(
+              labelWidth: 200,
+              rows: [
+                for (final b in best.take(15))
+                  BarRow(
+                    label: b['item_name'].toString(),
+                    sublabel: '${toInt(b['net_quantity'])} sold',
+                    value: toInt(b['net_item_sales_paisa']),
+                    valueLabel: formatPkr(b['net_item_sales_paisa']),
+                    onTap: () => showBillsDialog(
+                      context,
+                      s,
+                      title: 'Bills with ${b['item_name']}',
+                      subtitle: '${_range.label}. Whole bills that include this item.',
+                      query: 'menu_item_id=${b['menu_item_id']}&${_range.query}',
+                    ),
+                  ),
+              ],
+            ),
+    );
+    final payPanel = ViolaPanel(
+      title: 'Payment mix',
+      child: pay.isEmpty
+          ? const Text('No payments in these dates.', style: ViolaType.body14)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                HorizontalBars(
+                  labelWidth: 160,
+                  rows: [
+                    for (final p in pay)
+                      BarRow(
+                        label: prettyCode(p['payment_method']),
+                        sublabel: '${toInt(p['payment_count'])} payments',
+                        value: toInt(p['total_paisa']),
+                        valueLabel: formatPkr(p['total_paisa']),
+                        onTap: () => showBillsDialog(
+                          context,
+                          s,
+                          title: 'Bills paid by ${prettyCode(p['payment_method'])}',
+                          subtitle: _range.label,
+                          query: 'payment_method=${p['payment_method']}&${_range.query}',
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: ViolaSpace.s8),
+                Text(
+                  'Money received including sales tax, before refunds. Item bars above use net sales (excluding tax).',
+                  style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                ),
+              ],
+            ),
+    );
+    if (isPhoneWidth(context)) {
+      return Column(children: [bestPanel, const SizedBox(height: ViolaSpace.s16), payPanel]);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(flex: 3, child: bestPanel),
+          const SizedBox(width: ViolaSpace.s16),
+          Expanded(flex: 2, child: payPanel),
+        ]),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ Sales summary
+
+  Widget _salesView() {
+    final sm = (_sales?['summary'] as Map<String, dynamic>?) ?? const {};
+    final daily = (_sales?['daily_series'] as List? ?? []).cast<Map<String, dynamic>>();
+    if (toInt(sm['order_count']) == 0 && daily.isEmpty) {
+      return const EmptyStatePanel(
+        icon: Icons.summarize_outlined,
+        title: 'No sales in these dates',
+        message: 'Pick a different date range.',
+      );
+    }
+    Widget line(String label, dynamic paisa, {bool bold = false, bool muted = false, String? note}) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, style: bold ? ViolaType.body16Bold : ViolaType.body14.copyWith(color: muted ? ViolaColors.muted : ViolaColors.ink)),
+                    if (note != null) Text(note, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                  ],
+                ),
+              ),
+              Text(formatPkr(paisa), style: bold ? ViolaType.amount16() : ViolaType.amount14(bold: false)),
+            ],
+          ),
+        );
+
+    final summaryPanel = ViolaPanel(
+      title: 'Totals for ${_range.label}',
+      child: Column(
+        children: [
+          line('Menu value of sold items', sm['gross_subtotal_paisa']),
+          line('Discounts', -toInt(sm['total_discount_paisa'])),
+          line('Refunds (before tax)', -toInt(sm['refund_pre_tax_paisa']), note: toInt(sm['refund_count']) == 1 ? '1 refund' : '${toInt(sm['refund_count'])} refunds'),
+          const Divider(),
+          line('Net sales', sm['net_sales_paisa'], bold: true, note: 'Excludes sales tax'),
+          const Divider(),
+          line('Sales tax collected (after refunds)', sm['net_tax_paisa'], muted: true),
+          line('Total collected from customers', sm['total_collected_paisa'], muted: true),
+          const Divider(),
+          Row(
+            children: [
+              Expanded(child: Text(billCount(toInt(sm['order_count'])), style: ViolaType.body14Semi)),
+              Text('Average bill ${formatPkr(sm['average_bill_paisa'])}', style: ViolaType.body14Semi),
+            ],
+          ),
+          if (toInt(sm['demo_order_count']) > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: ViolaSpace.s8),
+              child: Text(
+                'Demo data: ${toInt(sm['demo_order_count'])} of these bills are seeded demo records.',
+                style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+              ),
+            ),
+          const SizedBox(height: ViolaSpace.s8),
+          Text((_sales?['definition'] ?? '').toString(), style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+        ],
+      ),
+    );
+
+    final dailyPanel = ViolaPanel(
+      title: 'By day',
+      padding: EdgeInsets.zero,
+      child: Column(
+        children: [
+          for (final d in daily.reversed) ...[
+            InkWell(
+              onTap: () => showBillsDialog(
+                context,
+                s,
+                title: 'Bills on ${formatDayShort(d['business_date'])}',
+                query: 'business_date=${d['business_date']}',
+              ),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 56),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(formatDayShort(d['business_date']), style: ViolaType.body14Semi),
+                            Text(billCount(toInt(d['order_count'])), style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                          ],
+                        ),
+                      ),
+                      Text(formatPkr(d['net_sales_paisa']), style: ViolaType.amount14()),
+                      const Icon(Icons.chevron_right_outlined, size: 18, color: ViolaColors.muted),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const Divider(height: 1),
+          ],
+        ],
+      ),
+    );
+
+    if (isPhoneWidth(context)) {
+      return Column(children: [summaryPanel, const SizedBox(height: ViolaSpace.s16), dailyPanel]);
+    }
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: summaryPanel),
+        const SizedBox(width: ViolaSpace.s16),
+        Expanded(child: dailyPanel),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ Food cost
+
+  Widget _costView() {
+    final c = _cost ?? const {};
+    final waste = (c['waste_by_ingredient'] as List? ?? []).cast<Map<String, dynamic>>();
+    final pct = toDouble(c['food_cost_percent']);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ViolaPanel(
+          title: 'Food cost for ${_range.label}',
+          child: Column(
+            children: [
+              _kv('Net sales (excluding tax)', formatPkr(c['net_sales_paisa'])),
+              _kv('Cost of ingredients used', formatPkr(c['cogs_paisa'])),
+              _kv('Food cost', '${pct.toStringAsFixed(1)}% of net sales', bold: true),
+              _kv('Waste recorded', formatPkr(c['total_waste_cost_paisa'])),
+            ],
+          ),
+        ),
+        const SizedBox(height: ViolaSpace.s16),
+        ViolaPanel(
+          title: 'Waste by ingredient',
+          padding: EdgeInsets.zero,
+          child: waste.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.all(ViolaSpace.s16),
+                  child: Text('No waste recorded in these dates.', style: ViolaType.body14),
+                )
+              : Column(
+                  children: [
+                    for (final w in waste) ...[
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 56),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(w['ingredient_name'].toString(), style: ViolaType.body14Semi),
+                                    Text('${toInt(w['incidents'])} entries', style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                                  ],
+                                ),
+                              ),
+                              Text(formatPkr(w['waste_cost_paisa']), style: ViolaType.amount14()),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 1),
+                    ],
+                  ],
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _kv(String k, String v, {bool bold = false}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+        child: Row(
+          children: [
+            Expanded(child: Text(k, style: bold ? ViolaType.body16Bold : ViolaType.body14)),
+            Text(v, style: bold ? ViolaType.amount16() : ViolaType.amount14(bold: false)),
+          ],
+        ),
+      );
+}

@@ -1,0 +1,17 @@
+.env
+*.dump
+.dart_tool/
+build/
+**/build/
+**/.dart_tool/
+.packages
+pubspec.lock
+app/.flutter-plugins*
+app/android/.gradle/
+app/android/local.properties
+app/android/key.properties
+*.jks
+*.keystore
+app/ios/Pods/
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/

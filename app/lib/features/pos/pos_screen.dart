@@ -1,0 +1,1214 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:viola_shared/viola_shared.dart';
+import '../../core/api/api_client.dart';
+import '../../core/format/labels.dart';
+import '../../core/state/app_state.dart';
+import '../../core/theme/viola_theme.dart';
+import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/receipt_dialog.dart';
+import 'pos_dialogs.dart';
+import 'pos_models.dart';
+import 'pos_orders_view.dart';
+
+enum _Section { sell, orders, shift }
+
+/// Internal sales workspace for the Owner and Manager: build a bill, take payment,
+/// hold or resume bills, review orders and run cash shifts.
+class PosScreen extends StatefulWidget {
+  final ViolaAppState state;
+  const PosScreen({super.key, required this.state});
+
+  @override
+  State<PosScreen> createState() => _PosScreenState();
+}
+
+class _PosScreenState extends State<PosScreen> {
+  final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
+  final _cartTick = ValueNotifier<int>(0);
+
+  _Section _section = _Section.sell;
+
+  List<Map<String, dynamic>> _categories = [];
+  List<Map<String, dynamic>> _items = [];
+  List<Map<String, dynamic>> _tables = [];
+  List<Map<String, dynamic>> _customers = [];
+  List<Map<String, dynamic>> _orders = [];
+  List<Map<String, dynamic>> _shifts = [];
+  int? _selectedCategoryId;
+
+  bool _menuLoading = true;
+  bool _menuStale = false;
+  String? _menuError;
+  bool _extrasLoading = true;
+  String? _ordersError;
+  String? _shiftsError;
+  bool _saving = false;
+
+  final List<DraftTicket> _tickets = [DraftTicket(label: 'Order 1')];
+  int _activeTicketIdx = 0;
+  int _ticketSeq = 1;
+  bool _cartSheetOpen = false;
+  final Set<int> _checkoutTried = {};
+
+  int _lastNavId = -1;
+  bool _wasTickerEnabled = false;
+
+  DraftTicket get _ticket => _tickets[_activeTicketIdx];
+  ViolaAppState get _state => widget.state;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadAll();
+    _state.navRequest.addListener(_onNavRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onNavRequest();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Focus the search box when this screen becomes visible (it stays alive in the shell).
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled && !_wasTickerEnabled && !isPhoneWidth(context) && _section == _Section.sell) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent != false) _searchFocus.requestFocus();
+      });
+    }
+    _wasTickerEnabled = enabled;
+  }
+
+  @override
+  void dispose() {
+    _state.navRequest.removeListener(_onNavRequest);
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    _cartTick.dispose();
+    super.dispose();
+  }
+
+  // ---------------------------------------------------------------------
+  // Deep links
+  // ---------------------------------------------------------------------
+
+  void _onNavRequest() {
+    final req = _state.navRequest.value;
+    if (req == null || req.screen != 'pos' || req.id == _lastNavId) return;
+    _lastNavId = req.id;
+    if (req.section == 'orders') setState(() => _section = _Section.orders);
+    if (req.section == 'shift') setState(() => _section = _Section.shift);
+    final orderId = req.args['order_id'];
+    if (orderId != null) {
+      final id = toInt(orderId);
+      setState(() => _section = _Section.orders);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ReceiptStatusDialog.showForOrder(context, _state, id);
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Loading
+  // ---------------------------------------------------------------------
+
+  Future<void> _loadAll() async {
+    await Future.wait([_loadMenu(), _loadExtras()]);
+  }
+
+  Future<void> _loadMenu() async {
+    setState(() {
+      _menuLoading = true;
+      _menuError = null;
+    });
+    try {
+      Map<String, dynamic>? menu;
+      var stale = false;
+      try {
+        menu = await _state.api.get('/api/menu');
+        await _state.offline.saveMenuCache(menu);
+      } catch (e) {
+        menu = _state.cachedMenu;
+        stale = true;
+        if (menu == null) rethrow;
+      }
+      _categories = (menu['categories'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      _items = (menu['items'] as List<dynamic>? ?? [])
+          .cast<Map<String, dynamic>>()
+          .where((i) => i['is_active'] != false)
+          .toList();
+      _menuStale = stale;
+    } catch (e) {
+      _menuError = e.toString();
+    } finally {
+      if (mounted) setState(() => _menuLoading = false);
+    }
+  }
+
+  Future<void> _loadExtras() async {
+    if (mounted) setState(() => _extrasLoading = true);
+    Future<List<Map<String, dynamic>>> list(String path, String key) async {
+      final res = await _state.api.get(path);
+      return (res[key] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    }
+
+    try {
+      _tables = await list('/api/tables', 'tables');
+    } catch (_) {
+      // Tables are only needed for dine-in; the till still works without them.
+    }
+    try {
+      _customers = await list('/api/customers', 'customers');
+    } catch (_) {
+      // Customers are optional on a bill.
+    }
+    try {
+      _orders = await list('/api/orders', 'orders');
+      _ordersError = null;
+    } catch (e) {
+      _ordersError = e.toString();
+    }
+    try {
+      _shifts = await list('/api/shifts', 'shifts');
+      _shiftsError = null;
+    } catch (e) {
+      _shiftsError = e.toString();
+    }
+    if (mounted) setState(() => _extrasLoading = false);
+  }
+
+  // ---------------------------------------------------------------------
+  // Cart maths
+  // ---------------------------------------------------------------------
+
+  int get _subtotalPaisa => _ticket.lines.fold<int>(0, (s, l) => s + l.lineTotalPaisa);
+
+  double get _taxRate {
+    final br = _state.branches.where((b) => b['id'] == _state.activeBranchId).firstOrNull;
+    return toDouble(br?['tax_rate'], 16.0);
+  }
+
+  int get _loyaltyDiscountPaisa => _ticket.redeemLoyaltyPoints * 100;
+  int get _effectiveDiscount => (_ticket.discountPaisa + _loyaltyDiscountPaisa).clamp(0, _subtotalPaisa);
+  int get _taxPaisa => Money(_subtotalPaisa - _effectiveDiscount).percent(_taxRate).paisa;
+  int get _totalPaisa => (_subtotalPaisa - _effectiveDiscount) + _taxPaisa;
+
+  void _mutate(VoidCallback fn) {
+    setState(fn);
+    _cartTick.value++;
+  }
+
+  void _addLine(CartLine line) {
+    _mutate(() {
+      final idx = _ticket.lines.indexWhere((l) =>
+          l.menuItemId == line.menuItemId &&
+          l.variantId == line.variantId &&
+          l.notes == line.notes &&
+          l.guestLabel == line.guestLabel &&
+          l.modifiers.map((m) => m['id']).join(',') == line.modifiers.map((m) => m['id']).join(','));
+      if (idx >= 0) {
+        _ticket.lines[idx].quantity += 1;
+      } else {
+        _ticket.lines.add(line);
+      }
+    });
+  }
+
+  Future<void> _onTapMenuItem(Map<String, dynamic> item) async {
+    if (item['is_sold_out'] == true) {
+      showToast(context, '${item['name']} is sold out.', isError: true);
+      return;
+    }
+    final variants = (item['variants'] as List<dynamic>? ?? []);
+    final modifiers = (item['modifiers'] as List<dynamic>? ?? []);
+    if (variants.isEmpty && modifiers.isEmpty) {
+      _addLine(CartLine(
+        menuItemId: toInt(item['id']),
+        itemName: item['name'].toString(),
+        unitPricePaisa: toInt(item['base_price_paisa']),
+      ));
+      return;
+    }
+    final line = await showItemOptionsDialog(context, item);
+    if (line != null) _addLine(line);
+    if (mounted && !isPhoneWidth(context)) _searchFocus.requestFocus();
+  }
+
+  List<Map<String, dynamic>> get _filteredItems {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _items.where((it) {
+      if (_selectedCategoryId != null && toInt(it['category_id']) != _selectedCategoryId) return false;
+      if (q.isEmpty) return true;
+      return it['name'].toString().toLowerCase().contains(q) || (it['sku'] ?? '').toString().toLowerCase().contains(q);
+    }).toList();
+  }
+
+  Future<void> _addTopMatch() async {
+    final list = _filteredItems;
+    if (list.isEmpty) {
+      showToast(context, 'No menu item matches "${_searchCtrl.text.trim()}".', isError: true);
+      return;
+    }
+    final top = list.where((i) => i['is_sold_out'] != true).firstOrNull ?? list.first;
+    await _onTapMenuItem(top);
+    if (!mounted) return;
+    _searchCtrl.clear();
+    setState(() {});
+    _searchFocus.requestFocus();
+  }
+
+  void _newOrder() {
+    setState(() {
+      _ticketSeq++;
+      _tickets.add(DraftTicket(label: 'Order $_ticketSeq'));
+      _activeTicketIdx = _tickets.length - 1;
+    });
+    _cartTick.value++;
+  }
+
+  void _resetTicket(DraftTicket t) {
+    final idx = _tickets.indexOf(t);
+    if (idx < 0) return;
+    _mutate(() => _tickets[idx] = DraftTicket(label: t.label));
+  }
+
+  void _discardTicket() {
+    if (_tickets.length < 2) {
+      _resetTicket(_ticket);
+      return;
+    }
+    _mutate(() {
+      _tickets.removeAt(_activeTicketIdx);
+      _activeTicketIdx = (_activeTicketIdx - 1).clamp(0, _tickets.length - 1);
+    });
+  }
+
+  String _orderSummary(DraftTicket t) {
+    final parts = <String>[
+      kOrderTypeLabels[t.orderType] ?? prettyCode(t.orderType),
+      kOrderSourceLabels[t.orderSource] ?? prettyCode(t.orderSource),
+      if (t.orderType == 'dine_in') (t.tableLabel.isNotEmpty ? 'Table ${t.tableLabel}' : 'No table yet'),
+      if (t.customerName.isNotEmpty) t.customerName,
+      if (t.discountPaisa > 0) 'Discount ${formatPkr(t.discountPaisa)}',
+      if (t.redeemLoyaltyPoints > 0) '${t.redeemLoyaltyPoints} points redeemed',
+    ];
+    return parts.join('  -  ');
+  }
+
+  Future<void> _editOrderDetails() async {
+    final ok = await showOrderDetailsDialog(
+      context,
+      ticket: _ticket,
+      tables: _tables,
+      customers: _customers,
+      canDiscount: _state.hasPerm(Permissions.posApplyDiscount),
+      subtotalPaisa: _subtotalPaisa,
+    );
+    if (ok == true) _mutate(() {});
+  }
+
+  // ---------------------------------------------------------------------
+  // Creating orders and taking payment
+  // ---------------------------------------------------------------------
+
+  Map<String, dynamic> _orderBody(DraftTicket t) => {
+        'branch_id': _state.activeBranchId,
+        'register_id': _state.activeRegisterId,
+        'order_type': t.orderType,
+        'order_source': t.orderSource,
+        'table_id': t.tableId,
+        'customer_id': t.customerId,
+        'customer_name': t.customerName,
+        'customer_phone': t.customerPhone,
+        'delivery_address': t.deliveryAddress,
+        'notes': t.notes,
+        'discount_paisa': t.discountPaisa,
+        'discount_reason': t.discountReason,
+        'items': t.lines.map((l) => l.toOrderItem()).toList(),
+      };
+
+  /// Creates the order once per cart state. Retrying the same cart reuses the key
+  /// (and the order), so a retry can never produce a second bill.
+  Future<int> _ensureOrderCreated(DraftTicket t) async {
+    final sig = t.signature;
+    if (t.attemptKey == null || t.attemptSignature != sig) {
+      t.attemptKey = 'pos-${_state.activeRegisterId}-${DateTime.now().microsecondsSinceEpoch}';
+      t.attemptSignature = sig;
+      t.attemptOrderId = null;
+    }
+    if (t.attemptOrderId == null) {
+      final created = await _state.api.post('/api/orders', {..._orderBody(t), 'idempotency_key': t.attemptKey});
+      t.attemptOrderId = toInt((created['order'] as Map<String, dynamic>)['id']);
+    }
+    return t.attemptOrderId!;
+  }
+
+  Future<void> _holdOrSendToKitchen({required bool hold}) async {
+    final t = _ticket;
+    if (t.lines.isEmpty) {
+      showToast(context, 'Add at least one item first.', isError: true);
+      return;
+    }
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final orderId = await _ensureOrderCreated(t);
+      if (hold) await _state.api.post('/api/orders/$orderId/hold');
+      if (mounted) {
+        showToast(context, hold ? 'Order held. Find it under Orders.' : 'Order sent to the kitchen.');
+      }
+      if (_cartSheetOpen && mounted) Navigator.of(context).pop();
+      _resetTicket(t);
+      await _loadExtras();
+    } catch (e) {
+      if (mounted) showToast(context, 'Order not saved. The cart is unchanged. $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _startPayment({Map<String, dynamic>? existingOrder}) async {
+    if (_saving) return;
+    final t = _ticket;
+    if (existingOrder == null && t.lines.isEmpty) {
+      showToast(context, 'Add items to the cart first.', isError: true);
+      return;
+    }
+    final total = existingOrder != null ? toInt(existingOrder['total_paisa']) : _totalPaisa;
+    final summary = existingOrder != null
+        ? 'Bill ${existingOrder['order_number']}'
+        : '${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}  -  ${_orderSummary(t)}';
+
+    final outcome = await showDialog<PayOutcome>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PaymentDialog(
+        totalPaisa: total,
+        summary: summary,
+        onSubmit: (payments) => _runCheckout(t, payments, existingOrder: existingOrder),
+      ),
+    );
+    if (outcome == null || !mounted) return;
+
+    if (existingOrder == null && _cartSheetOpen) Navigator.of(context).pop();
+    if (outcome.savedOffline) {
+      showToast(context, 'Saved on this device - waiting to sync.');
+      return;
+    }
+    final chk = outcome.checkout ?? const {};
+    final order = chk['order'] as Map<String, dynamic>?;
+    final printJob = chk['print_job'] as Map<String, dynamic>?;
+    _loadExtras();
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ReceiptStatusDialog(
+        state: _state,
+        orderId: order == null ? null : toInt(order['id']),
+        order: order,
+        printJob: printJob,
+        kpraInvoice: chk['kpra_invoice'] as Map<String, dynamic>?,
+        receiptText: printJob?['payload_text']?.toString() ?? '',
+        justSaved: true,
+      ),
+    );
+    if (mounted && !isPhoneWidth(context)) _searchFocus.requestFocus();
+  }
+
+  Future<Map<String, dynamic>?> _completedOrder(int orderId) async {
+    try {
+      final res = await _state.api.get('/api/orders/$orderId');
+      final o = res['order'] as Map<String, dynamic>?;
+      return o != null && o['status'] == 'completed' ? o : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves the sale and takes payment. Throws (so the payment dialog shows an
+  /// inline error with Retry) on any failure; the cart is only cleared after the
+  /// sale is saved on the server or safely queued on this device.
+  Future<PayOutcome> _runCheckout(
+    DraftTicket t,
+    List<Map<String, dynamic>> payments, {
+    Map<String, dynamic>? existingOrder,
+  }) async {
+    if (mounted) setState(() => _saving = true);
+    try {
+      int orderId;
+      if (existingOrder != null) {
+        orderId = toInt(existingOrder['id']);
+      } else {
+        try {
+          orderId = await _ensureOrderCreated(t);
+        } on ApiError {
+          rethrow;
+        } catch (_) {
+          return await _queueOffline(t, payments);
+        }
+      }
+
+      // A previous attempt may have saved the sale even though its answer was lost.
+      Map<String, dynamic> chk;
+      final done = _checkoutTried.contains(orderId) ? await _completedOrder(orderId) : null;
+      if (done != null) {
+        chk = {'order': done, 'kpra_invoice': done['kpra_invoice'], 'print_job': null};
+      } else {
+        try {
+          chk = await _state.api.post('/api/orders/$orderId/checkout', {
+            'register_id': _state.activeRegisterId,
+            'customer_id': existingOrder != null ? existingOrder['customer_id'] : t.customerId,
+            'redeem_loyalty_points': existingOrder != null ? 0 : t.redeemLoyaltyPoints,
+            'payments': payments,
+            'print_receipt': true,
+          });
+        } on ApiError {
+          _checkoutTried.add(orderId);
+          rethrow;
+        } catch (_) {
+          _checkoutTried.add(orderId);
+          if (existingOrder == null) return await _queueOffline(t, payments);
+          throw const ApiError(0, 'Could not reach the server. The bill is still open, so you can retry.');
+        }
+      }
+      if (existingOrder == null) _resetTicket(t);
+      return PayOutcome(checkout: chk);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<PayOutcome> _queueOffline(DraftTicket t, List<Map<String, dynamic>> payments) async {
+    if (t.redeemLoyaltyPoints > 0) {
+      throw const ApiError(
+        0,
+        'Cannot reach the server, and loyalty points cannot be redeemed offline. Remove the redemption in Order details, or retry when the connection is back.',
+      );
+    }
+    await _state.recordOfflineSale({
+      'idempotency_key': t.attemptKey,
+      'branch_id': _state.activeBranchId,
+      'register_id': _state.activeRegisterId,
+      'order_type': t.orderType,
+      'order_source': t.orderSource,
+      'table_id': t.tableId,
+      'customer_id': t.customerId,
+      'customer_name': t.customerName,
+      'customer_phone': t.customerPhone,
+      'notes': t.notes,
+      'discount_paisa': t.discountPaisa,
+      'discount_reason': t.discountReason,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      'items': t.lines
+          .map((l) => {...l.toOrderItem(), 'expected_unit_price_paisa': l.unitPricePaisa})
+          .toList(),
+      'payments': payments,
+    });
+    _resetTicket(t);
+    return const PayOutcome(savedOffline: true);
+  }
+
+  // ---------------------------------------------------------------------
+  // Order list actions
+  // ---------------------------------------------------------------------
+
+  Future<void> _resume(Map<String, dynamic> o) async {
+    try {
+      await _state.api.post('/api/orders/${o['id']}/resume');
+      if (mounted) showToast(context, '${o['order_number']} is open again.');
+      await _loadExtras();
+    } catch (e) {
+      if (mounted) showToast(context, 'Could not resume ${o['order_number']}. $e', isError: true);
+    }
+  }
+
+  Future<void> _refundOrVoid(Map<String, dynamic> o) async {
+    final ok = await showRefundDialog(context, _state, o);
+    if (ok == true) {
+      if (mounted) showToast(context, 'Done. Sales, accounts, stock and the KPRA credit note are updated.');
+      await _loadExtras();
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Keyboard
+  // ---------------------------------------------------------------------
+
+  bool get _typingInField {
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx == null) return false;
+    return ctx.widget is EditableText || ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent || _section != _Section.sell) return KeyEventResult.ignored;
+    final k = e.logicalKey;
+    final ctrl = HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed;
+    if ((ctrl && k == LogicalKeyboardKey.keyK) || k == LogicalKeyboardKey.f2) {
+      _searchFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.slash && !ctrl && !_typingInField) {
+      _searchFocus.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.f9 || (ctrl && (k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter))) {
+      _startPayment();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.f8) {
+      _holdOrSendToKitchen(hold: true);
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyN) {
+      _newOrder();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  // ---------------------------------------------------------------------
+  // Build
+  // ---------------------------------------------------------------------
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _state,
+      builder: (context, _) {
+        final phone = isPhoneWidth(context);
+        final gutter = pageGutter(context);
+        final openShift = _shifts.where((s) => s['status'] == 'open').firstOrNull;
+        final pending = _state.pendingOfflineSales.length;
+        final subtitle = openShift != null
+            ? 'Cash shift open since ${formatTimePkt(openShift['opened_at'])}'
+            : (_extrasLoading ? 'Checking cash shift' : 'No cash shift is open');
+
+        final selector = SegmentedButton<_Section>(
+          showSelectedIcon: false,
+          style: SegmentedButton.styleFrom(
+            minimumSize: const Size(48, 48),
+            textStyle: ViolaType.body14Semi,
+            selectedBackgroundColor: ViolaColors.primaryTint,
+            selectedForegroundColor: ViolaColors.primary,
+            foregroundColor: ViolaColors.ink,
+          ),
+          segments: [
+            ButtonSegment(
+              value: _Section.sell,
+              label: const Text('Sell'),
+              icon: phone ? null : const Icon(Icons.point_of_sale_outlined),
+            ),
+            ButtonSegment(
+              value: _Section.orders,
+              label: Text(_orders.isEmpty ? 'Orders' : 'Orders (${_orders.length})'),
+              icon: phone ? null : const Icon(Icons.receipt_long_outlined),
+            ),
+            ButtonSegment(
+              value: _Section.shift,
+              label: const Text('Shift'),
+              icon: phone ? null : const Icon(Icons.lock_clock_outlined),
+            ),
+          ],
+          selected: {_section},
+          onSelectionChanged: (s) {
+            setState(() => _section = s.first);
+            if (_section == _Section.sell && !phone) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _searchFocus.requestFocus();
+              });
+            }
+          },
+        );
+
+        return Focus(
+          onKeyEvent: _onKey,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(gutter, phone ? ViolaSpace.s12 : ViolaSpace.s16, gutter, ViolaSpace.s8),
+                child: PageHeader(
+                  title: 'Sales',
+                  subtitle: subtitle,
+                  actions: phone ? const [] : [selector],
+                  primaryAction: phone
+                      ? null
+                      : ElevatedButton.icon(
+                          onPressed: _newOrder,
+                          icon: const Icon(Icons.add_outlined, size: 18),
+                          label: const Text('New order'),
+                        ),
+                ),
+              ),
+              if (phone)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(gutter, 0, gutter, ViolaSpace.s8),
+                  child: SizedBox(width: double.infinity, child: selector),
+                ),
+              if (pending > 0)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(gutter, 0, gutter, ViolaSpace.s8),
+                  child: _offlineBanner(pending),
+                ),
+              SizedBox(
+                height: 2,
+                child: (_saving || ((_menuLoading || _extrasLoading) && _items.isNotEmpty))
+                    ? const LinearProgressIndicator(minHeight: 2, color: ViolaColors.primary)
+                    : null,
+              ),
+              Expanded(
+                child: IndexedStack(
+                  index: _section.index,
+                  sizing: StackFit.expand,
+                  children: [
+                    _buildSell(),
+                    PosOrdersView(
+                      state: _state,
+                      orders: _orders,
+                      loading: _extrasLoading,
+                      error: _ordersError,
+                      onRefresh: _loadExtras,
+                      onPay: (o) => _startPayment(existingOrder: o),
+                      onResume: _resume,
+                      onSplit: (o) => showSplitBillDialog(context, _state, o),
+                      onReceipt: (o) => ReceiptStatusDialog.showForOrder(context, _state, toInt(o['id'])),
+                      onRefund: _refundOrVoid,
+                    ),
+                    PosShiftView(
+                      state: _state,
+                      shifts: _shifts,
+                      loading: _extrasLoading,
+                      error: _shiftsError,
+                      onRefresh: _loadExtras,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _offlineBanner(int pending) {
+    return Container(
+      padding: const EdgeInsets.all(ViolaSpace.s12),
+      decoration: BoxDecoration(
+        color: ViolaColors.warningBg,
+        borderRadius: BorderRadius.circular(ViolaRadius.md),
+        border: Border.all(color: ViolaColors.warningBorder),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.cloud_off_outlined, size: 20, color: ViolaColors.warning),
+          const SizedBox(width: ViolaSpace.s8),
+          Expanded(
+            child: Text(
+              'Saved on this device - waiting to sync. $pending ${pending == 1 ? 'sale' : 'sales'} will upload when the connection is back.',
+              style: ViolaType.body14Semi.copyWith(color: ViolaColors.warning),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Sell section
+  // ---------------------------------------------------------------------
+
+  Widget _buildSell() {
+    if (_menuLoading && _items.isEmpty) return const Center(child: CircularProgressIndicator());
+    if (_menuError != null && _items.isEmpty) {
+      return ErrorRetryPanel(message: _menuError!, onRetry: _loadMenu);
+    }
+    return LayoutBuilder(builder: (context, c) {
+      final wide = c.maxWidth >= 840;
+      final gutter = pageGutter(context);
+      if (wide) {
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(left: gutter, right: ViolaSpace.s16),
+                child: _buildMenuPanel(wide: true),
+              ),
+            ),
+            SizedBox(
+              width: 400,
+              child: Container(
+                decoration: const BoxDecoration(
+                  color: ViolaColors.surface,
+                  border: Border(left: BorderSide(color: ViolaColors.border)),
+                ),
+                child: _buildCart(),
+              ),
+            ),
+          ],
+        );
+      }
+      return Column(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: gutter),
+              child: _buildMenuPanel(wide: false),
+            ),
+          ),
+          if (_ticket.lines.isNotEmpty) _buildCartBar(),
+        ],
+      );
+    });
+  }
+
+  Widget _buildMenuPanel({required bool wide}) {
+    final filtered = _filteredItems;
+    final selectedCat = _selectedCategoryId;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _searchCtrl,
+                focusNode: _searchFocus,
+                textInputAction: TextInputAction.done,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _addTopMatch(),
+                decoration: InputDecoration(
+                  hintText: wide ? 'Search menu, press Enter to add the first match  (/ or Ctrl+K)' : 'Search menu',
+                  prefixIcon: const Icon(Icons.search_outlined),
+                  suffixIcon: _searchCtrl.text.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: 'Clear search',
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() {});
+                            _searchFocus.requestFocus();
+                          },
+                          icon: const Icon(Icons.close_outlined),
+                        ),
+                ),
+              ),
+            ),
+            const SizedBox(width: ViolaSpace.s8),
+            IconButton(
+              tooltip: 'Refresh menu',
+              onPressed: _menuLoading ? null : _loadMenu,
+              icon: const Icon(Icons.refresh_outlined),
+            ),
+          ],
+        ),
+        const SizedBox(height: ViolaSpace.s8),
+        if (wide)
+          Wrap(
+            spacing: ViolaSpace.s8,
+            runSpacing: ViolaSpace.s8,
+            children: [
+              OptionChip(label: 'All', selected: selectedCat == null, onTap: () => setState(() => _selectedCategoryId = null)),
+              for (final c in _categories)
+                OptionChip(
+                  label: c['name'].toString(),
+                  selected: selectedCat == toInt(c['id']),
+                  onTap: () => setState(() => _selectedCategoryId = toInt(c['id'])),
+                ),
+            ],
+          )
+        else
+          DropdownButtonFormField<int?>(
+            initialValue: selectedCat,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Category'),
+            items: [
+              const DropdownMenuItem<int?>(value: null, child: Text('All items')),
+              for (final c in _categories) DropdownMenuItem<int?>(value: toInt(c['id']), child: Text(c['name'].toString())),
+            ],
+            onChanged: (v) => setState(() => _selectedCategoryId = v),
+          ),
+        if (_menuStale) ...[
+          const SizedBox(height: ViolaSpace.s8),
+          const InlineError('Could not reach the server. Showing the menu saved on this device; prices may be out of date.'),
+        ],
+        const SizedBox(height: ViolaSpace.s12),
+        Expanded(
+          child: _items.isEmpty
+              ? const EmptyStatePanel(
+                  icon: Icons.restaurant_menu_outlined,
+                  title: 'The menu is empty',
+                  message: 'Add items on the Menu screen, then come back to sell them.',
+                )
+              : filtered.isEmpty
+                  ? EmptyStatePanel(
+                      icon: Icons.search_off_outlined,
+                      title: 'No menu items found',
+                      message: 'Try a different search or category.',
+                      actionLabel: 'Show all items',
+                      onAction: () {
+                        _searchCtrl.clear();
+                        setState(() => _selectedCategoryId = null);
+                      },
+                    )
+                  : wide
+                      ? GridView.builder(
+                          padding: const EdgeInsets.only(bottom: ViolaSpace.s16),
+                          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 280,
+                            mainAxisExtent: 72,
+                            crossAxisSpacing: ViolaSpace.s8,
+                            mainAxisSpacing: ViolaSpace.s8,
+                          ),
+                          itemCount: filtered.length,
+                          itemBuilder: (_, i) => _menuTile(filtered[i], highlight: i == 0 && _searchCtrl.text.isNotEmpty),
+                        )
+                      : ListView.separated(
+                          padding: const EdgeInsets.only(bottom: ViolaSpace.s12),
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, __) => const SizedBox(height: ViolaSpace.s8),
+                          itemBuilder: (_, i) => SizedBox(height: 72, child: _menuTile(filtered[i])),
+                        ),
+        ),
+      ],
+    );
+  }
+
+  Widget _menuTile(Map<String, dynamic> item, {bool highlight = false}) {
+    final soldOut = item['is_sold_out'] == true;
+    final hasOptions = (item['variants'] as List<dynamic>? ?? []).isNotEmpty ||
+        (item['modifiers'] as List<dynamic>? ?? []).isNotEmpty;
+    final caption = soldOut ? 'Sold out' : (hasOptions ? 'Choose size or extras' : '');
+    final price = formatPkr(item['base_price_paisa']);
+    return Semantics(
+      button: true,
+      label: '${item['name']}, $price${soldOut ? ', sold out' : ''}',
+      child: Material(
+        color: soldOut ? ViolaColors.surfaceSubtle : ViolaColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(ViolaRadius.md),
+          side: BorderSide(color: highlight ? ViolaColors.primary : ViolaColors.border, width: highlight ? 2 : 1),
+        ),
+        child: InkWell(
+          onTap: () => _onTapMenuItem(item),
+          borderRadius: BorderRadius.circular(ViolaRadius.md),
+          focusColor: ViolaColors.primaryTint,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item['name'].toString(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: ViolaType.body14Semi.copyWith(color: soldOut ? ViolaColors.muted : ViolaColors.ink),
+                      ),
+                      if (caption.isNotEmpty)
+                        Text(
+                          caption,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: soldOut ? ViolaType.caption12Semi.copyWith(color: ViolaColors.danger) : ViolaType.caption12,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: ViolaSpace.s8),
+                Text(price, style: ViolaType.amount14(color: soldOut ? ViolaColors.muted : ViolaColors.primary)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Cart
+  // ---------------------------------------------------------------------
+
+  Widget _buildCartBar() {
+    final t = _ticket;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s8, ViolaSpace.s16, ViolaSpace.s8),
+      decoration: const BoxDecoration(
+        color: ViolaColors.surface,
+        border: Border(top: BorderSide(color: ViolaColors.border)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}', style: ViolaType.caption12Semi),
+                Text(formatPkr(_totalPaisa), style: ViolaType.amount16()),
+              ],
+            ),
+          ),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(minimumSize: const Size(48, 48)),
+            onPressed: _openCartSheet,
+            icon: const Icon(Icons.shopping_bag_outlined, size: 18),
+            label: const Text('View cart'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openCartSheet() async {
+    _cartSheetOpen = true;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        fullscreenDialog: true,
+        builder: (ctx) => ValueListenableBuilder<int>(
+          valueListenable: _cartTick,
+          builder: (ctx, _, __) => Scaffold(
+            backgroundColor: ViolaColors.surface,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(ViolaSpace.s4, ViolaSpace.s4, ViolaSpace.s16, 0),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: 'Back to menu',
+                          icon: const Icon(Icons.arrow_back_outlined),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                        const Text('Cart', style: ViolaType.title20),
+                      ],
+                    ),
+                  ),
+                  Expanded(child: _buildCart(inSheet: true)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _cartSheetOpen = false;
+  }
+
+  Widget _buildCart({bool inSheet = false}) {
+    final t = _ticket;
+    final empty = t.lines.isEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s12, ViolaSpace.s8, 0),
+          child: Row(
+            children: [
+              Expanded(
+                child: inSheet
+                    ? Text('${t.label}  -  ${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}', style: ViolaType.body14Semi)
+                    : Text('Cart  -  ${t.label}', style: ViolaType.body16Bold),
+              ),
+              PopupMenuButton<String>(
+                tooltip: 'More order actions',
+                icon: const Icon(Icons.more_vert_outlined),
+                onSelected: (v) {
+                  switch (v) {
+                    case 'hold':
+                      _holdOrSendToKitchen(hold: true);
+                    case 'kitchen':
+                      _holdOrSendToKitchen(hold: false);
+                    case 'new':
+                      _newOrder();
+                    case 'clear':
+                      _resetTicket(t);
+                    case 'discard':
+                      _discardTicket();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'hold', enabled: !empty && !_saving, child: const Text('Hold order for later (F8)')),
+                  PopupMenuItem(value: 'kitchen', enabled: !empty && !_saving, child: const Text('Send to kitchen, pay later')),
+                  const PopupMenuItem(value: 'new', child: Text('Start another order (Ctrl+N)')),
+                  PopupMenuItem(value: 'clear', enabled: !empty, child: const Text('Clear cart')),
+                  if (_tickets.length > 1) const PopupMenuItem(value: 'discard', child: Text('Discard this order')),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (_tickets.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, 0, ViolaSpace.s16, ViolaSpace.s8),
+            child: Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s8,
+              children: [
+                for (var i = 0; i < _tickets.length; i++)
+                  OptionChip(
+                    label: '${_tickets[i].label} (${_tickets[i].itemCount})',
+                    selected: i == _activeTicketIdx,
+                    onTap: () => _mutate(() => _activeTicketIdx = i),
+                  ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, 0, ViolaSpace.s16, ViolaSpace.s8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(_orderSummary(t), maxLines: 2, overflow: TextOverflow.ellipsis, style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
+              ),
+              const SizedBox(width: ViolaSpace.s8),
+              OutlinedButton.icon(
+                onPressed: _editOrderDetails,
+                icon: const Icon(Icons.tune_outlined, size: 18),
+                label: const Text('Order details'),
+              ),
+            ],
+          ),
+        ),
+        const Divider(),
+        Expanded(
+          child: empty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(ViolaSpace.s24),
+                    child: Text(
+                      'The cart is empty. Tap a menu item to add it.',
+                      textAlign: TextAlign.center,
+                      style: ViolaType.body14,
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s4),
+                  itemCount: t.lines.length,
+                  separatorBuilder: (_, __) => const Divider(),
+                  itemBuilder: (_, i) => _cartLine(t.lines[i]),
+                ),
+        ),
+        Container(
+          padding: const EdgeInsets.all(ViolaSpace.s16),
+          decoration: const BoxDecoration(
+            color: ViolaColors.surface,
+            border: Border(top: BorderSide(color: ViolaColors.border)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _totalRow('Subtotal', formatPkr(_subtotalPaisa)),
+              if (_effectiveDiscount > 0) _totalRow('Discount', '-${formatPkr(_effectiveDiscount)}'),
+              _totalRow('Sales tax (${_taxRate.toStringAsFixed(_taxRate % 1 == 0 ? 0 : 1)}%)', formatPkr(_taxPaisa)),
+              const SizedBox(height: ViolaSpace.s4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Total', style: ViolaType.title20),
+                  Text(formatPkr(_totalPaisa), style: ViolaType.amount24()),
+                ],
+              ),
+              const SizedBox(height: ViolaSpace.s12),
+              Tooltip(
+                message: 'Pay (F9)',
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(56), textStyle: ViolaType.body16Bold),
+                  onPressed: empty || _saving ? null : () => _startPayment(),
+                  icon: const Icon(Icons.payments_outlined, size: 20),
+                  label: Text(empty ? 'Pay' : 'Pay ${formatPkr(_totalPaisa)}'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _cartLine(CartLine l) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(ViolaRadius.sm),
+            onTap: () async {
+              final ok = await showLineEditDialog(context, l);
+              if (ok == true) _mutate(() {});
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s4),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(l.displayName, style: ViolaType.body14Bold),
+                        if (l.detailLine.isNotEmpty) Text(l.detailLine, style: ViolaType.caption12),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: ViolaSpace.s8),
+                  SizedBox(
+                    width: 96,
+                    child: Text(formatPkr(l.lineTotalPaisa), textAlign: TextAlign.right, style: ViolaType.amount14()),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'One less ${l.itemName}',
+                icon: const Icon(Icons.remove_circle_outline),
+                onPressed: l.quantity > 1 ? () => _mutate(() => l.quantity--) : null,
+              ),
+              SizedBox(
+                width: 32,
+                child: Text('${l.quantity}', textAlign: TextAlign.center, style: ViolaType.amount16()),
+              ),
+              IconButton(
+                tooltip: 'One more ${l.itemName}',
+                icon: const Icon(Icons.add_circle_outline),
+                onPressed: () => _mutate(() => l.quantity++),
+              ),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Remove ${l.itemName}',
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => _mutate(() => _ticket.lines.remove(l)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _totalRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: ViolaSpace.s4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(label, style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
+          Text(value, style: ViolaType.amount14(bold: false)),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,5 @@
+# Replace pos.violacafe.pk with your café's public domain for automatic Let's Encrypt HTTPS.
+pos.violacafe.pk {
+    encode gzip
+    reverse_proxy backend:8080
+}

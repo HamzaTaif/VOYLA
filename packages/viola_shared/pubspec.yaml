@@ -1,0 +1,11 @@
+name: viola_shared
+description: Shared domain models, precision PKR money math, unit conversions, permissions, and KPRA DTOs for Viola Cafe Management System.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.8

@@ -1,0 +1,235 @@
+import 'package:flutter/material.dart';
+import '../../core/state/app_state.dart';
+import '../../core/theme/viola_theme.dart';
+import '../../core/widgets/common_widgets.dart';
+
+class LoginScreen extends StatefulWidget {
+  final ViolaAppState state;
+  const LoginScreen({super.key, required this.state});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _userCtrl = TextEditingController(text: 'owner');
+  final _passCtrl = TextEditingController(text: 'owner123');
+  late final TextEditingController _urlCtrl;
+  bool _loading = false;
+  bool _showServerConfig = false;
+  String? _errorMessage;
+
+  static const _demoAccounts = [
+    ('Owner', 'owner', 'owner123'),
+    ('Manager', 'manager', 'manager123'),
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _urlCtrl = TextEditingController(text: widget.state.api.baseUrl);
+  }
+
+  @override
+  void dispose() {
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    _urlCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final username = _userCtrl.text.trim();
+    final password = _passCtrl.text;
+    if (username.isEmpty || password.isEmpty) {
+      setState(() => _errorMessage = 'Enter both your username and password.');
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+    });
+    try {
+      await widget.state.setServerUrl(_urlCtrl.text);
+      await widget.state.login(username, password);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _errorMessage = e.toString());
+        showToast(context, e.toString(), isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: ViolaColors.canvas,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(ViolaSpace.s24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: Container(
+                padding: const EdgeInsets.all(ViolaSpace.s24),
+                decoration: BoxDecoration(
+                  color: ViolaColors.surface,
+                  borderRadius: BorderRadius.circular(ViolaRadius.lg),
+                  border: Border.all(color: ViolaColors.border, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 48,
+                          height: 48,
+                          decoration: BoxDecoration(
+                            color: ViolaColors.primaryTint,
+                            borderRadius: BorderRadius.circular(ViolaRadius.md),
+                            border: Border.all(color: ViolaColors.primaryBorder),
+                          ),
+                          child: const Icon(Icons.storefront_outlined, color: ViolaColors.primary, size: 24),
+                        ),
+                        const SizedBox(width: ViolaSpace.s12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Viola Cafe', style: ViolaType.heading24),
+                              Text('Owner and Manager sign-in', style: ViolaType.body14),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: ViolaSpace.s24),
+                    if (_errorMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(ViolaSpace.s12),
+                        decoration: BoxDecoration(
+                          color: ViolaColors.dangerBg,
+                          borderRadius: BorderRadius.circular(ViolaRadius.md),
+                          border: Border.all(color: ViolaColors.dangerBorder),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.error_outline, color: ViolaColors.danger, size: 20),
+                            const SizedBox(width: ViolaSpace.s8),
+                            Expanded(
+                              child: Text(
+                                _errorMessage!,
+                                style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: ViolaSpace.s16),
+                    ],
+                    TextField(
+                      controller: _userCtrl,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: 'Username or email',
+                        prefixIcon: Icon(Icons.person_outline),
+                      ),
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(
+                      controller: _passCtrl,
+                      obscureText: true,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _submit(),
+                      decoration: const InputDecoration(
+                        labelText: 'Password',
+                        prefixIcon: Icon(Icons.lock_outline),
+                      ),
+                    ),
+                    const SizedBox(height: ViolaSpace.s8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => setState(() => _showServerConfig = !_showServerConfig),
+                        icon: const Icon(Icons.dns_outlined, size: 18),
+                        label: Text(
+                          _showServerConfig ? 'Hide server address' : 'Server address',
+                        ),
+                      ),
+                    ),
+                    if (_showServerConfig) ...[
+                      const SizedBox(height: ViolaSpace.s4),
+                      TextField(
+                        controller: _urlCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Backend API URL',
+                          hintText: 'https://pos.yourcafe.pk or http://192.168.1.10:8080',
+                          prefixIcon: Icon(Icons.link_outlined),
+                        ),
+                      ),
+                      const SizedBox(height: ViolaSpace.s12),
+                    ],
+                    const SizedBox(height: ViolaSpace.s12),
+                    ElevatedButton(
+                      onPressed: _loading ? null : _submit,
+                      child: _loading
+                          ? const Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                SizedBox(
+                                  height: 18,
+                                  width: 18,
+                                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                ),
+                                SizedBox(width: ViolaSpace.s8),
+                                Text('Signing in...'),
+                              ],
+                            )
+                          : const Text('Sign In'),
+                    ),
+                    const SizedBox(height: ViolaSpace.s24),
+                    const Divider(),
+                    const SizedBox(height: ViolaSpace.s12),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text('Seeded demo accounts', style: ViolaType.caption12Semi),
+                        ),
+                        StatusPill.fromStatus('demo data'),
+                      ],
+                    ),
+                    const SizedBox(height: ViolaSpace.s8),
+                    Wrap(
+                      spacing: ViolaSpace.s8,
+                      runSpacing: ViolaSpace.s8,
+                      children: _demoAccounts.map((a) {
+                        return OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(48, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              _userCtrl.text = a.$2;
+                              _passCtrl.text = a.$3;
+                              _errorMessage = null;
+                            });
+                          },
+                          child: Text(a.$1),
+                        );
+                      }).toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

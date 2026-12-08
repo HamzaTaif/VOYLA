@@ -1,0 +1,36 @@
+name: viola_cafe_app
+description: Viola Cafe Management System — Windows POS, Kitchen Display, Waiter Mobile, and Owner Phone App.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  viola_shared:
+    path: ../packages/viola_shared
+  cupertino_icons: ^1.0.8
+  file_picker: ^10.3.3
+  http: ^1.2.2
+  qr_flutter: ^4.1.0
+  shared_preferences: ^2.3.5
+  web_socket_channel: ^3.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: SourceSans3
+      fonts:
+        - asset: assets/fonts/SourceSans3-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/SourceSans3-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/SourceSans3-Bold.ttf
+          weight: 700

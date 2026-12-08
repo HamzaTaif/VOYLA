@@ -1,0 +1,64 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DATABASE:-viola_cafe}
+      POSTGRES_USER: ${PG_USER:-viola}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-viola_dev_pass}
+      TZ: Asia/Karachi
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - viola_cafe_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-viola} -d ${PG_DATABASE:-viola_cafe}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      PG_HOST: postgres
+      PG_PORT: 5432
+      PG_DATABASE: ${PG_DATABASE:-viola_cafe}
+      PG_USER: ${PG_USER:-viola}
+      PG_PASSWORD: ${PG_PASSWORD:-viola_dev_pass}
+      JWT_SECRET: ${JWT_SECRET:-change_me_to_a_long_random_secret_in_production}
+      KPRA_ROUTE_MODE: ${KPRA_ROUTE_MODE:-windows_utility}
+      KPRA_UTILITY_URL: ${KPRA_UTILITY_URL:-http://host.docker.internal:3000/api/invoice}
+      KPRA_DIRECT_URL: ${KPRA_DIRECT_URL:-https://kpra.gov.pk/api/rims-integration}
+      KPRA_CREDIT_NOTE_URL: ${KPRA_CREDIT_NOTE_URL:-https://kpra.gov.pk/api/kpra-credit-note}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://pos.violacafe.pk}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8080:8080"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  viola_cafe_pgdata:
+  caddy_data:
+  caddy_config:

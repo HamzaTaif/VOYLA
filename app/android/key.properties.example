@@ -1,0 +1,5 @@
+# Copy to app/android/key.properties (gitignored) and point to your release JKS keystore.
+storePassword=CHANGE_ME_STORE_PASSWORD
+keyPassword=CHANGE_ME_KEY_PASSWORD
+keyAlias=viola_cafe_release
+storeFile=/absolute/path/to/viola-cafe-release.jks
