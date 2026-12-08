@@ -1,8 +1,21 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'core/state/app_state.dart';
 import 'core/theme/viola_theme.dart';
 import 'features/auth/login_screen.dart';
 import 'features/shell/viola_shell.dart';
+
+class _ViolaScrollBehavior extends MaterialScrollBehavior {
+  const _ViolaScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.trackpad,
+      };
+}
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -48,15 +61,26 @@ class _ViolaAppState extends State<ViolaCafeApp> {
 
   @override
   Widget build(BuildContext context) {
+    final child = !_initialized
+        ? const Scaffold(
+            key: ValueKey('boot'),
+            body: Center(child: CircularProgressIndicator()),
+          )
+        : (_state.isAuthenticated
+            ? ViolaShell(key: const ValueKey('shell'), state: _state)
+            : LoginScreen(key: const ValueKey('login'), state: _state));
+
     return MaterialApp(
       title: 'Viola Cafe',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const _ViolaScrollBehavior(),
       theme: buildViolaTheme(),
-      home: !_initialized
-          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
-          : (_state.isAuthenticated
-              ? ViolaShell(state: _state)
-              : LoginScreen(state: _state)),
+      home: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: child,
+      ),
     );
   }
 }

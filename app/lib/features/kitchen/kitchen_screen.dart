@@ -13,7 +13,7 @@ const int kKitchenOverdueMinutes = 10;
 /// Waiting at least this many times the overdue threshold turns the warning red.
 const int kKitchenCriticalFactor = 2;
 
-const Duration _kPollEvery = Duration(seconds: 6);
+const Duration _kPollEvery = Duration(seconds: 12);
 const Duration _kTickEvery = Duration(seconds: 30);
 
 const _stations = [
@@ -74,6 +74,7 @@ class _KitchenScreenState extends State<KitchenScreen> {
   final Map<String, String> _cardErrors = {};
   Timer? _pollTimer;
   Timer? _clockTimer;
+  bool _isVisible = true;
 
   @override
   void initState() {
@@ -81,10 +82,22 @@ class _KitchenScreenState extends State<KitchenScreen> {
     _lastTick = widget.state.realtimeTick;
     widget.state.addListener(_onAppState);
     _load();
-    _pollTimer = Timer.periodic(_kPollEvery, (_) => _load(silent: true));
-    _clockTimer = Timer.periodic(_kTickEvery, (_) {
-      if (mounted) setState(() => _now = DateTime.now());
+    _pollTimer = Timer.periodic(_kPollEvery, (_) {
+      if (_isVisible) _load(silent: true);
     });
+    _clockTimer = Timer.periodic(_kTickEvery, (_) {
+      if (mounted && _isVisible) setState(() => _now = DateTime.now());
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible && !_isVisible) {
+      _load(silent: true);
+    }
+    _isVisible = visible;
   }
 
   @override

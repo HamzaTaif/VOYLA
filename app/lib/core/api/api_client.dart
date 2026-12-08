@@ -14,9 +14,9 @@ class ApiError implements Exception {
 }
 
 class ViolaApiClient {
-  /// Allows Render/free-tier backends enough time to wake from cold start.
-  static const _requestTimeout = Duration(seconds: 50);
-  static const _bytesTimeout = Duration(seconds: 60);
+  /// Allows Render/free-tier backends enough time to wake from cold start (50s+).
+  static const _requestTimeout = Duration(seconds: 75);
+  static const _bytesTimeout = Duration(seconds: 75);
 
   String baseUrl;
   String? token;
@@ -82,6 +82,13 @@ class ViolaApiClient {
           headers: _headers(),
           body: jsonEncode(body),
         )
+        .timeout(_requestTimeout);
+    return _decode(resp);
+  }
+
+  Future<Map<String, dynamic>> delete(String path) async {
+    final resp = await _http
+        .delete(Uri.parse('$normalizedBaseUrl$path'), headers: _headers(json: false))
         .timeout(_requestTimeout);
     return _decode(resp);
   }

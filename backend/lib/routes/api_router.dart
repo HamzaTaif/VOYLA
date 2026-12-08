@@ -68,7 +68,17 @@ Handler buildApiHandler(AppContext ctx) {
     }
     final authUser = ctx.security.userFromRow(userRow)!;
     final token = ctx.security.issueToken(authUser);
-    return jsonOk({'token': token, 'user': authUser.toJson()});
+    final branchesFuture = ctx.db.queryMaps(
+      'SELECT id, code, name, city, tax_rate, kpra_enabled, kpra_route_mode, kpra_pos_id, kpra_ntn, is_active FROM branches WHERE business_id = @bid ORDER BY id',
+      params: {'bid': authUser.businessId},
+    );
+    final registersFuture = ctx.db.queryMaps('SELECT * FROM registers WHERE is_active = TRUE ORDER BY id');
+    return jsonOk({
+      'token': token,
+      'user': authUser.toJson(),
+      'branches': await branchesFuture,
+      'registers': await registersFuture,
+    });
   });
 
   r.get('/api/auth/me', (Request req) async {
@@ -752,6 +762,110 @@ Handler buildApiHandler(AppContext ctx) {
       ORDER BY dt.floor_area, dt.table_number
     ''');
     return jsonOk({'tables': rows});
+  });
+
+  r.post('/api/tables', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.tablesOperate);
+    final b = await readJsonBody(req);
+    final branchId = asInt(b['branch_id'], user.branchId ?? 1);
+    final tableNumber = (b['table_number'] ?? '').toString().trim();
+    final floorArea = (b['floor_area'] ?? 'Main Hall').toString().trim();
+    final capacity = asInt(b['capacity'], 4);
+    if (tableNumber.isEmpty) {
+      throw const ApiException(400, 'Table name/number is required.');
+    }
+    if (capacity < 1 || capacity > 50) {
+      throw const ApiException(400, 'Capacity must be between 1 and 50.');
+    }
+    final dup = await ctx.db.queryOne(
+      'SELECT id FROM dining_tables WHERE branch_id = @bid AND LOWER(table_number) = LOWER(@num)',
+      params: {'bid': branchId, 'num': tableNumber},
+    );
+    if (dup != null) {
+      throw ApiException(409, 'Table "$tableNumber" already exists in this branch.');
+    }
+    final created = await ctx.db.queryOne(
+      '''
+      INSERT INTO dining_tables (branch_id, table_number, floor_area, capacity)
+      VALUES (@bid, @num, @area, @cap)
+      RETURNING *
+      ''',
+      params: {
+        'bid': branchId,
+        'num': tableNumber,
+        'area': floorArea.isEmpty ? 'Main Hall' : floorArea,
+        'cap': capacity,
+      },
+    );
+    ctx.hub.broadcast('tables.updated', {'table_id': created?['id']});
+    return jsonOk({'table': created}, statusCode: 201);
+  });
+
+  r.put('/api/tables/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.tablesOperate);
+    final tid = int.parse(id);
+    final b = await readJsonBody(req);
+    final existing = await ctx.db.queryOne('SELECT * FROM dining_tables WHERE id = @id', params: {'id': tid});
+    if (existing == null) throw const ApiException(404, 'Table not found.');
+    final tableNumber = (b['table_number'] ?? existing['table_number']).toString().trim();
+    final floorArea = (b['floor_area'] ?? existing['floor_area']).toString().trim();
+    final capacity = asInt(b['capacity'], asInt(existing['capacity'], 4));
+    if (tableNumber.isEmpty) {
+      throw const ApiException(400, 'Table name/number is required.');
+    }
+    if (capacity < 1 || capacity > 50) {
+      throw const ApiException(400, 'Capacity must be between 1 and 50.');
+    }
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE dining_tables
+      SET table_number = @num,
+          floor_area = @area,
+          capacity = @cap
+      WHERE id = @id
+      RETURNING *
+      ''',
+      params: {
+        'id': tid,
+        'num': tableNumber,
+        'area': floorArea.isEmpty ? 'Main Hall' : floorArea,
+        'cap': capacity,
+      },
+    );
+    ctx.hub.broadcast('tables.updated', {'table_id': tid});
+    return jsonOk({'table': updated});
+  });
+
+  r.delete('/api/tables/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.tablesOperate);
+    final tid = int.parse(id);
+    final t = await ctx.db.queryOne('SELECT * FROM dining_tables WHERE id = @id', params: {'id': tid});
+    if (t == null) throw const ApiException(404, 'Table not found.');
+    if (t['current_order_id'] != null || t['status'] == 'occupied') {
+      throw const ApiException(400, 'Clear or pay the open order on this table before deleting it.');
+    }
+    if (t['status'] == 'joined') {
+      throw const ApiException(400, 'Separate this joined table before deleting it.');
+    }
+    await ctx.db.runTx((tx) async {
+      await ctx.db.execute(
+        "UPDATE dining_tables SET status = 'available', joined_with_table_id = NULL WHERE joined_with_table_id = @id",
+        params: {'id': tid},
+        session: tx,
+      );
+      await ctx.db.execute('UPDATE reservations SET table_id = NULL WHERE table_id = @id',
+          params: {'id': tid}, session: tx);
+      await ctx.db.execute('UPDATE waitlist_entries SET seated_table_id = NULL WHERE seated_table_id = @id',
+          params: {'id': tid}, session: tx);
+      await ctx.db.execute('UPDATE orders SET table_id = NULL WHERE table_id = @id',
+          params: {'id': tid}, session: tx);
+      await ctx.db.execute('DELETE FROM dining_tables WHERE id = @id', params: {'id': tid}, session: tx);
+    });
+    ctx.hub.broadcast('tables.updated', {'deleted_table_id': tid});
+    return jsonOk({'ok': true});
   });
 
   r.post('/api/tables/<id>/move-order', (Request req, String id) async {
@@ -1886,24 +2000,31 @@ Future<Uint8List> _extractExcelBytes(Request req) async {
 
 Future<Map<String, dynamic>> _loadFullMenu(Database db, int businessId, {required bool onlyActive}) async {
   final activeFilter = onlyActive ? 'AND is_active = TRUE' : '';
-  final categories = await db.queryMaps(
+  final catFuture = db.queryMaps(
     'SELECT * FROM menu_categories WHERE business_id = @bid $activeFilter ORDER BY sort_order, name',
     params: {'bid': businessId},
   );
-  final items = await db.queryMaps(
+  final itemFuture = db.queryMaps(
     'SELECT * FROM menu_items WHERE business_id = @bid $activeFilter ORDER BY name',
     params: {'bid': businessId},
   );
-  final variants = await db.queryMaps('SELECT * FROM menu_variants ORDER BY id');
-  final modifiers = await db.queryMaps(
+  final varFuture = db.queryMaps('SELECT * FROM menu_variants ORDER BY id');
+  final modFuture = db.queryMaps(
     'SELECT * FROM menu_modifiers WHERE business_id = @bid AND is_active = TRUE ORDER BY group_name, name',
     params: {'bid': businessId},
   );
-  final itemMods = await db.queryMaps('SELECT * FROM menu_item_modifiers');
-  final promos = await db.queryMaps(
+  final itemModFuture = db.queryMaps('SELECT * FROM menu_item_modifiers');
+  final promoFuture = db.queryMaps(
     'SELECT * FROM promotions WHERE business_id = @bid AND is_active = TRUE ORDER BY code',
     params: {'bid': businessId},
   );
+
+  final categories = await catFuture;
+  final items = await itemFuture;
+  final variants = await varFuture;
+  final modifiers = await modFuture;
+  final itemMods = await itemModFuture;
+  final promos = await promoFuture;
 
   final varByItem = <int, List<Map<String, dynamic>>>{};
   for (final v in variants) {

@@ -115,7 +115,7 @@ class ReportService {
     final whereSql = f.sql;
     final params = f.params;
 
-    final summary = await db.queryOne(
+    final summaryFuture = db.queryOne(
       '''
       SELECT $_billsExpr AS order_count,
              COALESCE(SUM(o.subtotal_paisa), 0)::BIGINT AS gross_subtotal_paisa,
@@ -135,7 +135,7 @@ class ReportService {
       params: params,
     );
 
-    final paymentBreakdown = await db.queryMaps(
+    final paymentFuture = db.queryMaps(
       '''
       SELECT op.payment_method,
              COUNT(*)::INTEGER AS payment_count,
@@ -149,7 +149,7 @@ class ReportService {
       params: params,
     );
 
-    final dailySeries = await db.queryMaps(
+    final dailyFuture = db.queryMaps(
       '''
       SELECT o.business_date::TEXT AS business_date,
              $_billsExpr AS order_count,
@@ -167,7 +167,7 @@ class ReportService {
       params: params,
     );
 
-    final bestSellers = await db.queryMaps(
+    final bestFuture = db.queryMaps(
       '''
       SELECT oi.menu_item_id, oi.item_name,
              SUM(oi.quantity - oi.refunded_quantity)::INTEGER AS net_quantity,
@@ -183,6 +183,11 @@ class ReportService {
       ''',
       params: params,
     );
+
+    final summary = await summaryFuture;
+    final paymentBreakdown = await paymentFuture;
+    final dailySeries = await dailyFuture;
+    final bestSellers = await bestFuture;
 
     final netSales = asInt(summary?['net_sales_paisa']);
     final bills = asInt(summary?['order_count']);
@@ -303,6 +308,7 @@ class ReportService {
     String? paymentMethod,
     int? branchId,
     int limit = 100,
+    bool newestFirst = false,
   }) {
     final f = _filter(
       fromDate: fromDate,
@@ -313,6 +319,7 @@ class ReportService {
       paymentMethod: paymentMethod,
       branchId: branchId,
     );
+    final orderDir = newestFirst ? 'DESC NULLS LAST, o.id DESC' : 'ASC NULLS LAST, o.id ASC';
     return db.queryMaps(
       '''
       SELECT o.id, o.order_number, o.invoice_number, o.order_type, o.order_source,
@@ -329,7 +336,7 @@ class ReportService {
       LEFT JOIN users u ON u.id = o.cashier_user_id
       LEFT JOIN dining_tables dt ON dt.id = o.table_id
       WHERE ${f.sql}
-      ORDER BY o.completed_at ASC NULLS LAST, o.id ASC
+      ORDER BY o.completed_at $orderDir
       LIMIT $limit
       ''',
       params: f.params,
@@ -425,89 +432,101 @@ class ReportService {
     bool includeSuppliers = false,
     bool includeKpra = false,
   }) async {
-    final sales = await getSalesReport(fromDate: fromDate, toDate: toDate, branchId: branchId);
-    final trend = await getSalesTrend(fromDate: fromDate, toDate: toDate, branchId: branchId);
-    final recent = (await listSalesOrders(fromDate: fromDate, toDate: toDate, branchId: branchId, limit: 500))
-        .reversed
-        .take(8)
-        .toList();
+    final today = PktTime.formatDate(DateTime.now());
+    final salesFuture = getSalesReport(fromDate: fromDate, toDate: toDate, branchId: branchId);
+    final trendFuture = getSalesTrend(fromDate: fromDate, toDate: toDate, branchId: branchId);
+    final recentFuture = listSalesOrders(
+      fromDate: fromDate,
+      toDate: toDate,
+      branchId: branchId,
+      limit: 8,
+      newestFirst: true,
+    );
+    final kpraFuture = includeKpra
+        ? db.queryMaps('''
+            SELECT ki.id, ki.invoice_no, ki.order_id, ki.status, ki.response_message, ki.attempt_count,
+                   ki.total_amount_paisa, o.order_number
+            FROM kpra_invoices ki JOIN orders o ON o.id = ki.order_id
+            WHERE ki.status IN ('failed', 'pending')
+            ORDER BY (ki.status = 'failed') DESC, ki.id DESC
+          ''')
+        : Future.value(<Map<String, dynamic>>[]);
+    final suppliersFuture = includeSuppliers
+        ? db.queryMaps('''
+            SELECT si.id, si.supplier_id, s.name AS supplier_name, si.invoice_number, si.voucher_number,
+                   si.due_date::TEXT AS due_date,
+                   (si.total_paisa - si.paid_paisa)::BIGINT AS balance_paisa,
+                   (CAST(@today AS DATE) - si.due_date)::INTEGER AS days_overdue
+            FROM supplier_invoices si JOIN suppliers s ON s.id = si.supplier_id
+            WHERE si.status IN ('posted', 'partially_paid') AND si.due_date < CAST(@today AS DATE)
+            ORDER BY si.due_date ASC, si.id ASC
+          ''', params: {'today': today})
+        : Future.value(<Map<String, dynamic>>[]);
+    final stockFuture = includeStock
+        ? inventory.getStockOverview(branchId: branchId)
+        : Future.value(<String, dynamic>{});
+
+    final sales = await salesFuture;
+    final trend = await trendFuture;
+    final recent = await recentFuture;
+    final kpraRows = await kpraFuture;
+    final supplierRows = await suppliersFuture;
+    final stockData = await stockFuture;
+
     final summary = sales['summary'] as Map<String, dynamic>;
     final bestSellers = (sales['best_sellers'] as List).cast<Map<String, dynamic>>().take(5).toList();
-    final today = PktTime.formatDate(DateTime.now());
-
     final attention = <Map<String, dynamic>>[];
 
-    if (includeKpra) {
-      final rows = await db.queryMaps('''
-        SELECT ki.id, ki.invoice_no, ki.order_id, ki.status, ki.response_message, ki.attempt_count,
-               ki.total_amount_paisa, o.order_number
-        FROM kpra_invoices ki JOIN orders o ON o.id = ki.order_id
-        WHERE ki.status IN ('failed', 'pending')
-        ORDER BY (ki.status = 'failed') DESC, ki.id DESC
-      ''');
-      if (rows.isNotEmpty) {
-        final failed = rows.where((r) => r['status'] == 'failed').length;
-        attention.add({
-          'kind': 'kpra',
-          'severity': failed > 0 ? 'critical' : 'warning',
-          'title': failed > 0
-              ? '$failed KPRA invoice${failed == 1 ? '' : 's'} failed'
-              : '${rows.length} KPRA invoice${rows.length == 1 ? '' : 's'} waiting',
-          'total': rows.length,
-          'target': {'screen': 'kpra', 'status': failed > 0 ? 'failed' : 'pending'},
-          'items': [
-            for (final r in rows.take(3))
-              {
-                'label': 'Invoice ${r['invoice_no']}',
-                'detail': '${r['status'] == 'failed' ? 'Failed' : 'Waiting'} • ${r['order_number']}',
-                'amount_paisa': r['total_amount_paisa'],
-                'target': {'screen': 'kpra', 'status': r['status'], 'kpra_invoice_id': r['id']},
-              }
-          ],
-        });
-      }
+    if (includeKpra && kpraRows.isNotEmpty) {
+      final failed = kpraRows.where((r) => r['status'] == 'failed').length;
+      attention.add({
+        'kind': 'kpra',
+        'severity': failed > 0 ? 'critical' : 'warning',
+        'title': failed > 0
+            ? '$failed KPRA invoice${failed == 1 ? '' : 's'} failed'
+            : '${kpraRows.length} KPRA invoice${kpraRows.length == 1 ? '' : 's'} waiting',
+        'total': kpraRows.length,
+        'target': {'screen': 'kpra', 'status': failed > 0 ? 'failed' : 'pending'},
+        'items': [
+          for (final r in kpraRows.take(3))
+            {
+              'label': 'Invoice ${r['invoice_no']}',
+              'detail': '${r['status'] == 'failed' ? 'Failed' : 'Waiting'} • ${r['order_number']}',
+              'amount_paisa': r['total_amount_paisa'],
+              'target': {'screen': 'kpra', 'status': r['status'], 'kpra_invoice_id': r['id']},
+            }
+        ],
+      });
     }
 
-    if (includeSuppliers) {
-      final rows = await db.queryMaps('''
-        SELECT si.id, si.supplier_id, s.name AS supplier_name, si.invoice_number, si.voucher_number,
-               si.due_date::TEXT AS due_date,
-               (si.total_paisa - si.paid_paisa)::BIGINT AS balance_paisa,
-               (CAST(@today AS DATE) - si.due_date)::INTEGER AS days_overdue
-        FROM supplier_invoices si JOIN suppliers s ON s.id = si.supplier_id
-        WHERE si.status IN ('posted', 'partially_paid') AND si.due_date < CAST(@today AS DATE)
-        ORDER BY si.due_date ASC, si.id ASC
-      ''', params: {'today': today});
-      if (rows.isNotEmpty) {
-        final owed = rows.fold<int>(0, (a, r) => a + asInt(r['balance_paisa']));
-        attention.add({
-          'kind': 'overdue_invoices',
-          'severity': 'critical',
-          'title': '${rows.length} supplier invoice${rows.length == 1 ? '' : 's'} overdue',
-          'total': rows.length,
-          'amount_paisa': owed,
-          'target': {'screen': 'suppliers', 'filter': 'overdue'},
-          'items': [
-            for (final r in rows.take(3))
-              {
-                'label': '${r['supplier_name']} • ${r['invoice_number']}',
-                'detail': '${r['days_overdue']} day${asInt(r['days_overdue']) == 1 ? '' : 's'} overdue',
-                'amount_paisa': r['balance_paisa'],
-                'target': {
-                  'screen': 'suppliers',
-                  'supplier_id': r['supplier_id'],
-                  'invoice_id': r['id'],
-                  'voucher_number': r['voucher_number'],
-                },
-              }
-          ],
-        });
-      }
+    if (includeSuppliers && supplierRows.isNotEmpty) {
+      final owed = supplierRows.fold<int>(0, (a, r) => a + asInt(r['balance_paisa']));
+      attention.add({
+        'kind': 'overdue_invoices',
+        'severity': 'critical',
+        'title': '${supplierRows.length} supplier invoice${supplierRows.length == 1 ? '' : 's'} overdue',
+        'total': supplierRows.length,
+        'amount_paisa': owed,
+        'target': {'screen': 'suppliers', 'filter': 'overdue'},
+        'items': [
+          for (final r in supplierRows.take(3))
+            {
+              'label': '${r['supplier_name']} • ${r['invoice_number']}',
+              'detail': '${r['days_overdue']} day${asInt(r['days_overdue']) == 1 ? '' : 's'} overdue',
+              'amount_paisa': r['balance_paisa'],
+              'target': {
+                'screen': 'suppliers',
+                'supplier_id': r['supplier_id'],
+                'invoice_id': r['id'],
+                'voucher_number': r['voucher_number'],
+              },
+            }
+        ],
+      });
     }
 
     if (includeStock) {
-      final stock = await inventory.getStockOverview(branchId: branchId);
-      final low = (stock['low_stock_alerts'] as List).cast<Map<String, dynamic>>();
+      final low = (stockData['low_stock_alerts'] as List? ?? []).cast<Map<String, dynamic>>();
       if (low.isNotEmpty) {
         attention.add({
           'kind': 'low_stock',

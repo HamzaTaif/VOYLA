@@ -79,7 +79,8 @@ class _AccountingScreenState extends State<AccountingScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final active = TickerMode.valuesOf(context).enabled;
-    if (active && !_wasActive && _hasData) _load(silent: true);
+    final stale = _updatedAt == null || DateTime.now().difference(_updatedAt!) > const Duration(seconds: 15);
+    if (active && !_wasActive && _hasData && stale) _load(silent: true);
     _wasActive = active;
   }
 

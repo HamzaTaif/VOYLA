@@ -98,10 +98,14 @@ class ViolaAppState extends ChangeNotifier {
     currentUser = resp['user'] as Map<String, dynamic>;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_tokenKey, api.token!);
-    await refreshSession();
-    await syncMenuAndOfflineQueue();
+    if (resp.containsKey('branches') && resp.containsKey('registers')) {
+      _applySessionMetadata(resp);
+    } else {
+      await refreshSession();
+    }
     _connectWebSocket();
     notifyListeners();
+    unawaited(syncMenuAndOfflineQueue());
   }
 
   Future<void> logout() async {
@@ -114,8 +118,7 @@ class ViolaAppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshSession() async {
-    final me = await api.get('/api/auth/me');
+  void _applySessionMetadata(Map<String, dynamic> me) {
     currentUser = me['user'] as Map<String, dynamic>;
     branches = (me['branches'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     registers = (me['registers'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
@@ -127,6 +130,11 @@ class ViolaAppState extends ChangeNotifier {
     }
     isOffline = false;
     lastSyncedAt = DateTime.now().toUtc();
+  }
+
+  Future<void> refreshSession() async {
+    final me = await api.get('/api/auth/me');
+    _applySessionMetadata(me);
     notifyListeners();
   }
 

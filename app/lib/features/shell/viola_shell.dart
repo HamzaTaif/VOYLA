@@ -220,7 +220,13 @@ class _ViolaShellState extends State<ViolaShell> {
       children: [
         for (final id in _screenIds)
           if (_visited.contains(id) && _screenAllowed(id))
-            KeyedSubtree(key: ValueKey('screen-$id'), child: _buildScreen(id))
+            AnimatedOpacity(
+              key: ValueKey('screen-$id'),
+              opacity: _screen == id ? 1.0 : 0.0,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              child: _buildScreen(id),
+            )
           else
             const SizedBox.shrink(),
       ],
@@ -292,11 +298,11 @@ class _ViolaShellState extends State<ViolaShell> {
                   child: Column(
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s12, ViolaSpace.s16, ViolaSpace.s4),
+                        padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s16, ViolaSpace.s16, ViolaSpace.s12),
                         child: Row(
                           children: [
-                            const Icon(Icons.storefront_outlined, color: ViolaColors.primary, size: 24),
-                            const SizedBox(width: ViolaSpace.s8),
+                            const ViolaLogo(size: 40, radius: ViolaRadius.md),
+                            const SizedBox(width: ViolaSpace.s12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -367,38 +373,57 @@ class _ViolaShellState extends State<ViolaShell> {
   Widget _sideItem(_Dest d, IconData icon) {
     final selected = d.key == _activeKey;
     return Padding(
-      padding: EdgeInsets.zero,
+      padding: const EdgeInsets.symmetric(vertical: 1),
       child: Semantics(
         button: true,
         selected: selected,
         label: d.label,
-        child: Material(
-          color: selected ? ViolaColors.primaryTint : Colors.transparent,
-          borderRadius: BorderRadius.circular(ViolaRadius.md),
-          child: InkWell(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          curve: Curves.easeOutCubic,
+          decoration: BoxDecoration(
+            color: selected ? ViolaColors.primaryTint : Colors.transparent,
             borderRadius: BorderRadius.circular(ViolaRadius.md),
-            onTap: () => _goDest(d),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 36),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
-                child: Row(
-                  children: [
-                    Icon(icon, size: 20, color: selected ? ViolaColors.primary : ViolaColors.muted),
-                    const SizedBox(width: ViolaSpace.s12),
-                    Expanded(
-                      child: ExcludeSemantics(
-                        child: Text(
-                          d.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: selected
-                              ? ViolaType.body14Bold.copyWith(color: ViolaColors.primary)
-                              : ViolaType.body14Semi,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(ViolaRadius.md),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(ViolaRadius.md),
+              hoverColor: ViolaColors.surfaceSubtle,
+              onTap: () => _goDest(d),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 40),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
+                  child: Row(
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 150),
+                        width: 3,
+                        height: selected ? 18 : 0,
+                        margin: const EdgeInsets.only(right: ViolaSpace.s8),
+                        decoration: BoxDecoration(
+                          color: ViolaColors.primary,
+                          borderRadius: BorderRadius.circular(2),
                         ),
                       ),
-                    ),
-                  ],
+                      Icon(icon, size: 20, color: selected ? ViolaColors.primary : ViolaColors.muted),
+                      const SizedBox(width: ViolaSpace.s12),
+                      Expanded(
+                        child: ExcludeSemantics(
+                          child: Text(
+                            d.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: selected
+                                ? ViolaType.body14Bold.copyWith(color: ViolaColors.primary)
+                                : ViolaType.body14Semi,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -473,7 +498,16 @@ class _ViolaShellState extends State<ViolaShell> {
                 icon: const Icon(Icons.arrow_back_outlined),
               )
             : null,
-        title: Text(_showMore ? 'More' : 'Viola Cafe', style: ViolaType.title20),
+        title: _showMore
+            ? const Text('More', style: ViolaType.title20)
+            : const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ViolaLogo(size: 30, radius: ViolaRadius.sm),
+                  SizedBox(width: ViolaSpace.s8),
+                  Text('Viola Cafe', style: ViolaType.title20),
+                ],
+              ),
         actions: [
           if (s.isOffline)
             const Padding(

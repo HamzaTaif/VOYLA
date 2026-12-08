@@ -5,6 +5,7 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     plan: free
+    region: singapore
     healthCheckPath: /health
     envVars:
       - key: PORT
@@ -19,5 +20,7 @@ services:
         value: "true"
       - key: KPRA_ROUTE_MODE
         value: "simulator"
+      - key: KPRA_BUILTIN_SIMULATOR
+        value: "true"
       - key: PUBLIC_BASE_URL
         sync: false

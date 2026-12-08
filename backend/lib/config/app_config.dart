@@ -18,6 +18,7 @@ class AppConfig {
   final String kpraSimulatorUrl;
   final String publicBaseUrl;
   final bool autoSeed;
+  final bool kpraBuiltinSimulator;
 
   const AppConfig({
     required this.host,
@@ -37,6 +38,7 @@ class AppConfig {
     required this.kpraSimulatorUrl,
     required this.publicBaseUrl,
     this.autoSeed = false,
+    this.kpraBuiltinSimulator = false,
   });
 
   factory AppConfig.fromEnv([Map<String, String>? override]) {
@@ -118,6 +120,7 @@ class AppConfig {
       kpraSimulatorUrl: env['KPRA_SIMULATOR_URL'] ?? 'http://127.0.0.1:8099',
       publicBaseUrl: env['PUBLIC_BASE_URL'] ?? 'http://localhost:8080',
       autoSeed: (env['AUTO_SEED'] ?? 'false').toLowerCase() == 'true',
+      kpraBuiltinSimulator: (env['KPRA_BUILTIN_SIMULATOR'] ?? 'false').toLowerCase() == 'true',
     );
   }
 }

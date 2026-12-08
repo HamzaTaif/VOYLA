@@ -141,29 +141,37 @@ class _TablesScreenState extends State<TablesScreen> {
       });
     }
     try {
-      final res = await Future.wait([
-        api.get('/api/tables'),
-        api.get('/api/reservations'),
-        api.get('/api/waitlist'),
-      ]);
-      var inKitchen = <int>{};
-      var known = false;
-      try {
-        final k = await api.get('/api/kitchen/tickets');
-        inKitchen = _rows(k, 'tickets').map((t) => toInt(t['order_id'])).toSet();
-        known = true;
-      } catch (_) {}
-      var menu = _menuItems;
-      if (menu.isEmpty || !silent) {
-        try {
-          menu = _rows(await api.get('/api/menu'), 'items');
-        } catch (_) {}
-      }
+      final cachedMenuItems = (widget.state.cachedMenu?['items'] as List<dynamic>?)
+          ?.cast<Map<String, dynamic>>();
+      final needMenu = _menuItems.isEmpty && (cachedMenuItems == null || cachedMenuItems.isEmpty);
+
+      final tablesFut = api.get('/api/tables');
+      final resFut = api.get('/api/reservations');
+      final waitFut = api.get('/api/waitlist');
+      final kitchenFut = api.get('/api/kitchen/tickets').then<Map<String, dynamic>?>((v) => v).catchError((_) => null);
+      final menuFut = needMenu
+          ? api.get('/api/menu').then<Map<String, dynamic>?>((v) => v).catchError((_) => null)
+          : Future<Map<String, dynamic>?>.value(null);
+
+      final tablesRes = await tablesFut;
+      final reservationsRes = await resFut;
+      final waitlistRes = await waitFut;
+      final kitchenRes = await kitchenFut;
+      final menuRes = await menuFut;
+
+      final inKitchen = kitchenRes == null
+          ? <int>{}
+          : _rows(kitchenRes, 'tickets').map((t) => toInt(t['order_id'])).toSet();
+      final known = kitchenRes != null;
+      final menu = menuRes != null
+          ? _rows(menuRes, 'items')
+          : (cachedMenuItems ?? _menuItems);
+
       if (!mounted) return;
       setState(() {
-        _tables = _rows(res[0], 'tables');
-        _reservations = _rows(res[1], 'reservations');
-        _waitlist = _rows(res[2], 'waitlist');
+        _tables = _rows(tablesRes, 'tables');
+        _reservations = _rows(reservationsRes, 'reservations');
+        _waitlist = _rows(waitlistRes, 'waitlist');
         _menuItems = menu;
         _ordersInKitchen = inKitchen;
         _kitchenKnown = known;
@@ -891,6 +899,127 @@ class _TablesScreenState extends State<TablesScreen> {
     _load(silent: true);
   }
 
+  Future<void> _newTable() async {
+    final numCtrl = TextEditingController();
+    final areaCtrl = TextEditingController(text: 'Main Hall');
+    final capCtrl = TextEditingController(text: '4');
+    final ok = await showViolaForm(
+      context,
+      title: 'Add table',
+      subtitle: 'Add a table to the café floor plan.',
+      confirmLabel: 'Save table',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: numCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Table name or number (e.g. T-9 or Patio 1)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: areaCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Floor area (e.g. Main Hall, Patio)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: capCtrl,
+            keyboardType: TextInputType.number,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Seats'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        final name = numCtrl.text.trim();
+        final cap = int.tryParse(capCtrl.text.trim());
+        if (name.isEmpty) return 'Enter a table name or number.';
+        if (cap == null || cap < 1 || cap > 50) return 'Seats must be between 1 and 50.';
+        await widget.state.api.post('/api/tables', {
+          'branch_id': widget.state.activeBranchId,
+          'table_number': name,
+          'floor_area': areaCtrl.text.trim().isEmpty ? 'Main Hall' : areaCtrl.text.trim(),
+          'capacity': cap,
+        });
+        return null;
+      },
+    );
+    if (!ok || !mounted) return;
+    setState(() => _sectionNotice = 'Table added to floor plan.');
+    await _load(silent: true);
+  }
+
+  Future<String?> _editTable(Map<String, dynamic> t) async {
+    final numCtrl = TextEditingController(text: t['table_number']?.toString() ?? '');
+    final areaCtrl = TextEditingController(text: t['floor_area']?.toString() ?? 'Main Hall');
+    final capCtrl = TextEditingController(text: '${toInt(t['capacity'], 4)}');
+    final ok = await showViolaForm(
+      context,
+      title: 'Edit ${_tableName(t)}',
+      confirmLabel: 'Save changes',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: numCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Table name or number'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: areaCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Floor area'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: capCtrl,
+            keyboardType: TextInputType.number,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Seats'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        final name = numCtrl.text.trim();
+        final cap = int.tryParse(capCtrl.text.trim());
+        if (name.isEmpty) return 'Enter a table name or number.';
+        if (cap == null || cap < 1 || cap > 50) return 'Seats must be between 1 and 50.';
+        await widget.state.api.put('/api/tables/${t['id']}', {
+          'table_number': name,
+          'floor_area': areaCtrl.text.trim().isEmpty ? 'Main Hall' : areaCtrl.text.trim(),
+          'capacity': cap,
+        });
+        return null;
+      },
+    );
+    if (!ok) return null;
+    await _load(silent: true);
+    return 'Table updated.';
+  }
+
+  Future<bool> _deleteTable(Map<String, dynamic> t) async {
+    final ok = await showViolaForm(
+      context,
+      title: 'Remove ${_tableName(t)}?',
+      subtitle: 'This removes the table from your floor plan.',
+      confirmLabel: 'Remove table',
+      builder: (_, __, ___) => Text(
+        '${_tableName(t)} (${t['floor_area']}, ${t['capacity']} seats) will be deleted.',
+        style: ViolaType.body14,
+      ),
+      onSubmit: () async {
+        await widget.state.api.delete('/api/tables/${t['id']}');
+        return null;
+      },
+    );
+    if (!ok) return false;
+    await _load(silent: true);
+    if (mounted) setState(() => _sectionNotice = '${_tableName(t)} removed.');
+    return true;
+  }
+
   // ------------------------------------------------------------------ build
 
   @override
@@ -905,18 +1034,24 @@ class _TablesScreenState extends State<TablesScreen> {
     }
 
     Widget? primary;
-    if (_canBook) {
-      primary = _section == 'waitlist'
-          ? ElevatedButton.icon(
-              onPressed: _loading ? null : _newWalkIn,
-              icon: const Icon(Icons.person_add_outlined, size: 20),
-              label: const Text('Add walk-in'),
-            )
-          : ElevatedButton.icon(
-              onPressed: _loading ? null : _newReservation,
-              icon: const Icon(Icons.add_outlined, size: 20),
-              label: const Text('New reservation'),
-            );
+    if (_section == 'floor' && _canOperate) {
+      primary = ElevatedButton.icon(
+        onPressed: _loading ? null : _newTable,
+        icon: const Icon(Icons.add_outlined, size: 20),
+        label: const Text('Add table'),
+      );
+    } else if (_canBook && _section == 'waitlist') {
+      primary = ElevatedButton.icon(
+        onPressed: _loading ? null : _newWalkIn,
+        icon: const Icon(Icons.person_add_outlined, size: 20),
+        label: const Text('Add walk-in'),
+      );
+    } else if (_canBook && _section == 'reservations') {
+      primary = ElevatedButton.icon(
+        onPressed: _loading ? null : _newReservation,
+        icon: const Icon(Icons.add_outlined, size: 20),
+        label: const Text('New reservation'),
+      );
     }
 
     final subtitle = _loading
@@ -988,10 +1123,12 @@ class _TablesScreenState extends State<TablesScreen> {
 
   Widget _floorView(Map<_Seat, int> counts) {
     if (_tables.isEmpty) {
-      return const EmptyStatePanel(
+      return EmptyStatePanel(
         icon: Icons.table_restaurant_outlined,
         title: 'No tables set up',
-        message: 'Tables for the floor will appear here once they are added to the café.',
+        message: 'Add your first table to start tracking dine-in orders.',
+        actionLabel: _canOperate ? 'Add table' : null,
+        onAction: _canOperate ? _newTable : null,
       );
     }
     final filtered = _filter == 'all' ? _tables : _tables.where((t) => _seatOf(t).name == _filter).toList();
@@ -1446,22 +1583,33 @@ class _TableRecordState extends State<_TableRecord> {
     final canBook = p._canBook;
 
     final buttons = <Widget>[
-      if (canOperate && seat != _Seat.joined)
+      if (canOperate && !hasOrder && seat != _Seat.joined)
         ElevatedButton.icon(
-          onPressed: _busy ? null : () => _run(() => p._addItems(t)),
-          icon: Icon(hasOrder ? Icons.add_outlined : Icons.receipt_long_outlined, size: 20),
-          label: Text(hasOrder ? 'Add items' : 'Start order'),
-        ),
-      if (hasOrder && _order != null)
-        OutlinedButton.icon(
           onPressed: _busy
               ? null
               : () {
-                  p.widget.state.openScreen('pos', args: {'order_id': _orderId, 'table_id': widget.tableId});
+                  p.widget.state.openScreen('pos', args: {'start_table_id': widget.tableId});
                   Navigator.pop(context);
                 },
           icon: const Icon(Icons.point_of_sale_outlined, size: 20),
-          label: const Text('Take payment at till'),
+          label: const Text('Order in Sell'),
+        ),
+      if (hasOrder && _order != null)
+        ElevatedButton.icon(
+          onPressed: _busy
+              ? null
+              : () {
+                  p.widget.state.openScreen('pos', args: {'pay_order_id': _orderId, 'table_id': widget.tableId});
+                  Navigator.pop(context);
+                },
+          icon: const Icon(Icons.payments_outlined, size: 20),
+          label: const Text('Take payment'),
+        ),
+      if (canOperate && seat != _Seat.joined)
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _run(() => p._addItems(t)),
+          icon: Icon(hasOrder ? Icons.add_outlined : Icons.soup_kitchen_outlined, size: 20),
+          label: Text(hasOrder ? 'Add items' : 'Quick send to kitchen'),
         ),
       if (hasOrder && _order != null)
         OutlinedButton.icon(
@@ -1505,6 +1653,23 @@ class _TableRecordState extends State<_TableRecord> {
           onPressed: _busy ? null : () => _run(() => p._joinTables(t)),
           icon: const Icon(Icons.link_outlined, size: 20),
           label: const Text('Join tables'),
+        ),
+      if (canOperate && !hasOrder && seat != _Seat.joined)
+        OutlinedButton.icon(
+          onPressed: _busy ? null : () => _run(() => p._editTable(t)),
+          icon: const Icon(Icons.edit_outlined, size: 20),
+          label: const Text('Edit table'),
+        ),
+      if (canOperate && !hasOrder && seat != _Seat.joined && children.isEmpty)
+        OutlinedButton.icon(
+          onPressed: _busy
+              ? null
+              : () async {
+                  final deleted = await p._deleteTable(t);
+                  if (deleted && mounted) Navigator.pop(context);
+                },
+          icon: const Icon(Icons.delete_outline, size: 20, color: ViolaColors.danger),
+          label: Text('Remove', style: TextStyle(color: ViolaColors.danger)),
         ),
     ];
 

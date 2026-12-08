@@ -151,6 +151,7 @@ class KpraService {
         ? branch!['kpra_api_key'] as String
         : 'KPRA@123a';
 
+    final routeMode = (branch?['kpra_route_mode'] as String?) ?? config.kpraRouteMode;
     final endpoint = _resolveInvoiceEndpoint(branch!);
     final amountPkr = Money(asInt(row['amount_paisa'])).pkr;
     final taxPkr = Money(asInt(row['tax_amount_paisa'])).pkr;
@@ -171,6 +172,38 @@ class KpraService {
     };
 
     final attempts = asInt(row['attempt_count']) + 1;
+    if (routeMode == 'simulator' && config.kpraBuiltinSimulator) {
+      final simBody = {
+        'status': 201,
+        'message': 'Invoice recorded in built-in KPRA simulator',
+        'data': {'transaction_id': 'SIM-${row['invoice_no']}'},
+      };
+      final updated = await db.queryOne(
+        '''
+        UPDATE kpra_invoices
+        SET status = 'submitted',
+            kpra_transaction_id = @txid,
+            http_status = 201,
+            response_message = @msg,
+            response_json = CAST(@rjson AS JSONB),
+            attempt_count = @att,
+            last_attempt_at = NOW(),
+            submitted_at = NOW(),
+            endpoint_url = @ep
+        WHERE id = @id
+        RETURNING *
+        ''',
+        params: {
+          'id': kpraInvoiceId,
+          'txid': 'SIM-${row['invoice_no']}',
+          'msg': simBody['message'],
+          'rjson': jsonEncode(simBody),
+          'att': attempts,
+          'ep': 'builtin://kpra-simulator',
+        },
+      );
+      return updated!;
+    }
     try {
       final resp = await httpClient
           .post(
@@ -357,6 +390,7 @@ class KpraService {
     final apiKey = ((branch?['kpra_api_key'] as String?) ?? '').isNotEmpty
         ? branch!['kpra_api_key'] as String
         : 'KPRA@123a';
+    final routeMode = (branch?['kpra_route_mode'] as String?) ?? config.kpraRouteMode;
     final endpoint = _resolveCreditNoteEndpoint(branch!);
 
     // Official Credit Note JSON (explicitly omits transaction_id per KPRA docs!)
@@ -376,6 +410,36 @@ class KpraService {
     };
 
     final attempts = asInt(row['attempt_count']) + 1;
+    if (routeMode == 'simulator' && config.kpraBuiltinSimulator) {
+      final simBody = {
+        'status': 201,
+        'message': 'Credit note recorded in built-in KPRA simulator',
+        'data': {'credit_note_id': 'SIM-CN-${row['credit_note_no']}'},
+      };
+      final updated = await db.queryOne(
+        '''
+        UPDATE kpra_credit_notes
+        SET status = 'submitted',
+            kpra_credit_note_id = @cnid,
+            http_status = 201,
+            response_message = @msg,
+            response_json = CAST(@rjson AS JSONB),
+            attempt_count = @att,
+            last_attempt_at = NOW(),
+            submitted_at = NOW()
+        WHERE id = @id
+        RETURNING *
+        ''',
+        params: {
+          'id': creditNoteId,
+          'cnid': 'SIM-CN-${row['credit_note_no']}',
+          'msg': simBody['message'],
+          'rjson': jsonEncode(simBody),
+          'att': attempts,
+        },
+      );
+      return updated!;
+    }
     try {
       final resp = await httpClient
           .post(

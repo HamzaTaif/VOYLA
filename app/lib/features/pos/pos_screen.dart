@@ -100,6 +100,33 @@ class _PosScreenState extends State<PosScreen> {
     _lastNavId = req.id;
     if (req.section == 'orders') setState(() => _section = _Section.orders);
     if (req.section == 'shift') setState(() => _section = _Section.shift);
+
+    final startTableId = req.args['start_table_id'];
+    if (startTableId != null) {
+      final tid = toInt(startTableId);
+      setState(() {
+        _section = _Section.sell;
+        if (_ticket.lines.isNotEmpty) {
+          _tickets.add(DraftTicket(label: 'Order ${++_ticketSeq}'));
+          _activeTicketIdx = _tickets.length - 1;
+        }
+        _ticket.orderType = 'dine_in';
+        _ticket.tableId = tid;
+        _cartTick.value++;
+      });
+      return;
+    }
+
+    final payOrderId = req.args['pay_order_id'];
+    if (payOrderId != null) {
+      final id = toInt(payOrderId);
+      setState(() => _section = _Section.orders);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openPayForOrderId(id);
+      });
+      return;
+    }
+
     final orderId = req.args['order_id'];
     if (orderId != null) {
       final id = toInt(orderId);
@@ -110,6 +137,25 @@ class _PosScreenState extends State<PosScreen> {
     }
   }
 
+  Future<void> _openPayForOrderId(int orderId) async {
+    var order = _orders.where((o) => toInt(o['id']) == orderId).firstOrNull;
+    if (order == null || order['items'] == null) {
+      try {
+        final res = await _state.api.get('/api/orders/$orderId');
+        order = res['order'] as Map<String, dynamic>?;
+      } catch (e) {
+        if (mounted) showToast(context, 'Could not load order #$orderId: $e', isError: true);
+        return;
+      }
+    }
+    if (!mounted || order == null) return;
+    if (order['status'] == 'completed') {
+      await ReceiptStatusDialog.showForOrder(context, _state, orderId);
+      return;
+    }
+    await _startPayment(existingOrder: order);
+  }
+
   // ---------------------------------------------------------------------
   // Loading
   // ---------------------------------------------------------------------
@@ -118,11 +164,29 @@ class _PosScreenState extends State<PosScreen> {
     await Future.wait([_loadMenu(), _loadExtras()]);
   }
 
+  void _applyMenu(Map<String, dynamic> menu, {required bool stale}) {
+    _categories = (menu['categories'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    _items = (menu['items'] as List<dynamic>? ?? [])
+        .cast<Map<String, dynamic>>()
+        .where((i) => i['is_active'] != false)
+        .toList();
+    _menuStale = stale;
+  }
+
   Future<void> _loadMenu() async {
-    setState(() {
-      _menuLoading = true;
-      _menuError = null;
-    });
+    final cached = _state.cachedMenu;
+    if (cached != null) {
+      setState(() {
+        _applyMenu(cached, stale: false);
+        _menuLoading = false;
+        _menuError = null;
+      });
+    } else {
+      setState(() {
+        _menuLoading = true;
+        _menuError = null;
+      });
+    }
     try {
       Map<String, dynamic>? menu;
       var stale = false;
@@ -134,14 +198,10 @@ class _PosScreenState extends State<PosScreen> {
         stale = true;
         if (menu == null) rethrow;
       }
-      _categories = (menu['categories'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-      _items = (menu['items'] as List<dynamic>? ?? [])
-          .cast<Map<String, dynamic>>()
-          .where((i) => i['is_active'] != false)
-          .toList();
-      _menuStale = stale;
+      if (!mounted) return;
+      _applyMenu(menu, stale: stale);
     } catch (e) {
-      _menuError = e.toString();
+      if (cached == null) _menuError = e.toString();
     } finally {
       if (mounted) setState(() => _menuLoading = false);
     }
@@ -154,28 +214,38 @@ class _PosScreenState extends State<PosScreen> {
       return (res[key] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     }
 
-    try {
-      _tables = await list('/api/tables', 'tables');
-    } catch (_) {
-      // Tables are only needed for dine-in; the till still works without them.
-    }
-    try {
-      _customers = await list('/api/customers', 'customers');
-    } catch (_) {
-      // Customers are optional on a bill.
-    }
-    try {
-      _orders = await list('/api/orders', 'orders');
-      _ordersError = null;
-    } catch (e) {
-      _ordersError = e.toString();
-    }
-    try {
-      _shifts = await list('/api/shifts', 'shifts');
-      _shiftsError = null;
-    } catch (e) {
-      _shiftsError = e.toString();
-    }
+    await Future.wait([
+      () async {
+        try {
+          _tables = await list('/api/tables', 'tables');
+        } catch (_) {
+          // Tables are only needed for dine-in; the till still works without them.
+        }
+      }(),
+      () async {
+        try {
+          _customers = await list('/api/customers', 'customers');
+        } catch (_) {
+          // Customers are optional on a bill.
+        }
+      }(),
+      () async {
+        try {
+          _orders = await list('/api/orders', 'orders');
+          _ordersError = null;
+        } catch (e) {
+          _ordersError = e.toString();
+        }
+      }(),
+      () async {
+        try {
+          _shifts = await list('/api/shifts', 'shifts');
+          _shiftsError = null;
+        } catch (e) {
+          _shiftsError = e.toString();
+        }
+      }(),
+    ]);
     if (mounted) setState(() => _extrasLoading = false);
   }
 

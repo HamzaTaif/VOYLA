@@ -25,6 +25,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/voila.jpg
   fonts:
     - family: SourceSans3
       fonts:

@@ -96,7 +96,44 @@ class PageHeader extends StatelessWidget {
   }
 }
 
-/// Flat bordered panel (no shadow) with an optional heading row.
+/// Branded VOILA logo badge rendered from `assets/images/voila.jpg`.
+class ViolaLogo extends StatelessWidget {
+  final double size;
+  final double radius;
+
+  const ViolaLogo({super.key, this.size = 44, this.radius = ViolaRadius.md});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: ViolaColors.surface,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: ViolaColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x0A1A1E2E), blurRadius: 8, offset: Offset(0, 2)),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular((radius - 1).clamp(0, radius)),
+        child: Image.asset(
+          'assets/images/voila.jpg',
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, __, ___) => Icon(
+            Icons.storefront_outlined,
+            color: ViolaColors.primary,
+            size: size * 0.52,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Crisp bordered panel with subtle elevation and an optional heading row.
 class ViolaPanel extends StatelessWidget {
   final String? title;
   final Widget? trailing;
@@ -116,8 +153,11 @@ class ViolaPanel extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: ViolaColors.surface,
-        borderRadius: BorderRadius.circular(ViolaRadius.md),
+        borderRadius: BorderRadius.circular(ViolaRadius.lg),
         border: Border.all(color: ViolaColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x071A1E2E), blurRadius: 10, offset: Offset(0, 2)),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

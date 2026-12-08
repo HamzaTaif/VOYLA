@@ -13,9 +13,9 @@ class ViolaSpace {
 
 /// Shared border-radius tokens aligned to the 4-point grid.
 class ViolaRadius {
-  static const double sm = 4;
-  static const double md = 8;
-  static const double lg = 12;
+  static const double sm = 6;
+  static const double md = 10;
+  static const double lg = 14;
 }
 
 /// Shared typography scale: 12, 14, 16, 20, 24, 32 — Source Sans 3 (400, 600, 700), no italics.
@@ -154,22 +154,22 @@ class ViolaType {
 /// and ONE deep green accent for primary actions. Red & amber reserved for real warnings/statuses.
 class ViolaColors {
   // Surfaces & neutrals
-  static const canvas = Color(0xFFFAF8F5); // Warm white background
-  static const surface = Color(0xFFFFFFFF); // Flat white panel
-  static const surfaceSubtle = Color(0xFFF3F0EA); // Subtle table header / inset
-  static const border = Color(0xFFDDD8CE); // Thin neutral divider
-  static const borderStrong = Color(0xFFC5BEB2);
+  static const canvas = Color(0xFFF6F7FB); // Clean soft neutral background
+  static const surface = Color(0xFFFFFFFF); // Crisp white panel
+  static const surfaceSubtle = Color(0xFFEEEFF5); // Subtle table header / inset
+  static const border = Color(0xFFE1E3EC); // Thin neutral divider
+  static const borderStrong = Color(0xFFC8CCD9);
 
   // Charcoal text
-  static const ink = Color(0xFF1F2421);
-  static const muted = Color(0xFF525A55);
-  static const subtle = Color(0xFF6B736E);
+  static const ink = Color(0xFF1A1E2E);
+  static const muted = Color(0xFF555B70);
+  static const subtle = Color(0xFF6F758A);
 
-  // Primary accent: ONE deep green
-  static const primary = Color(0xFF1B5E3C);
-  static const primaryDark = Color(0xFF14472D);
-  static const primaryTint = Color(0xFFEAF3EE);
-  static const primaryBorder = Color(0xFFB7D7C5);
+  // Primary accent: VOILA deep royal navy (matches app logo)
+  static const primary = Color(0xFF232B76);
+  static const primaryDark = Color(0xFF192059);
+  static const primaryTint = Color(0xFFEDEFF9);
+  static const primaryBorder = Color(0xFFC5CBEB);
 
   // Semantic status colors (used only for real statuses & warnings)
   static const success = Color(0xFF166534);
@@ -216,6 +216,15 @@ ThemeData buildViolaTheme() {
     fontFamily: ViolaType.family,
     colorScheme: scheme,
     scaffoldBackgroundColor: ViolaColors.canvas,
+    pageTransitionsTheme: const PageTransitionsTheme(
+      builders: {
+        TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.android: ZoomPageTransitionsBuilder(),
+        TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+        TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+      },
+    ),
     dividerColor: ViolaColors.border,
     dividerTheme: const DividerThemeData(
       color: ViolaColors.border,
