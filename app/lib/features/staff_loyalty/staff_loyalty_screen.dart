@@ -26,6 +26,7 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
   List<Map<String, dynamic>> _staff = [];
   List<Map<String, dynamic>> _attendance = [];
   List<Map<String, dynamic>> _attSummary = [];
+  Map<String, dynamic>? _serverOpenShift;
   List<Map<String, dynamic>> _customers = [];
   List<Map<String, dynamic>> _audits = [];
 
@@ -41,6 +42,8 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
 
   ViolaAppState get _state => widget.state;
   bool get _canStaff => _state.hasPerm(Permissions.staffView);
+  bool get _canManageStaff => _state.hasPerm(Permissions.staffManage);
+  bool get _canManageLoyalty => _state.hasPerm(Permissions.loyaltyManage);
   bool get _canAudit => _state.hasPerm(Permissions.auditView);
   bool get _canClock => _state.hasPerm(Permissions.attendanceSelf);
   bool get _canAddCustomer => _state.hasPerm(Permissions.customersManage);
@@ -94,21 +97,24 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
     }
     try {
       final api = _state.api;
-      final staff = _canStaff ? _rows(await api.get('/api/staff'), 'staff') : <Map<String, dynamic>>[];
-      final att = await api.get('/api/attendance/report');
       final q = _search.text.trim();
-      final customers = _rows(
-        await api.get(q.isEmpty ? '/api/customers' : '/api/customers?q=${Uri.encodeQueryComponent(q)}'),
-        'customers',
-      );
-      final audits = _canAudit ? _rows(await api.get('/api/audit-logs'), 'audit_logs') : <Map<String, dynamic>>[];
+      final staffFut = _canStaff ? api.get('/api/staff') : Future.value(<String, dynamic>{'staff': []});
+      final attFut = api.get('/api/attendance/report');
+      final custFut = api.get(q.isEmpty ? '/api/customers' : '/api/customers?q=${Uri.encodeQueryComponent(q)}');
+      final auditFut = _canAudit ? api.get('/api/audit-logs') : Future.value(<String, dynamic>{'audit_logs': []});
+
+      final staffRes = await staffFut;
+      final att = await attFut;
+      final custRes = await custFut;
+      final auditRes = await auditFut;
       if (!mounted) return;
       setState(() {
-        _staff = staff;
+        _staff = _rows(staffRes, 'staff');
         _attendance = _rows(att, 'records');
         _attSummary = _rows(att, 'summary');
-        _customers = customers;
-        _audits = audits;
+        _serverOpenShift = att['my_open_shift'] as Map<String, dynamic>?;
+        _customers = _rows(custRes, 'customers');
+        _audits = _rows(auditRes, 'audit_logs');
         _loadError = null;
         _loading = false;
       });
@@ -153,6 +159,7 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
   // ---------------------------------------------------------------- actions
 
   Map<String, dynamic>? get _myOpenShift {
+    if (_serverOpenShift != null) return _serverOpenShift;
     final me = toInt(_state.currentUser?['id']);
     return _attendance.where((a) => toInt(a['user_id']) == me && a['status'] == 'clocked_in').firstOrNull;
   }
@@ -229,8 +236,212 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
         return null;
       },
     );
+    final savedName = name.text.trim();
+    name.dispose();
+    phone.dispose();
+    email.dispose();
+    notes.dispose();
     if (!ok || !mounted) return;
-    setState(() => _notice = '${name.text.trim()} saved as a customer.');
+    setState(() => _notice = '$savedName saved as a customer.');
+    _load(silent: true);
+  }
+
+  Future<bool> _editCustomer(Map<String, dynamic> cust) async {
+    final name = TextEditingController(text: cust['full_name']?.toString() ?? '');
+    final phone = TextEditingController(text: cust['phone']?.toString() ?? '');
+    final email = TextEditingController(text: cust['email']?.toString() ?? '');
+    final notes = TextEditingController(text: cust['notes']?.toString() ?? '');
+    final ok = await showViolaForm(
+      context,
+      title: 'Edit ${cust['full_name']}',
+      confirmLabel: 'Save changes',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: name, decoration: const InputDecoration(labelText: 'Full name')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: phone, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: email, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: notes, onSubmitted: (_) => submit(), decoration: const InputDecoration(labelText: 'Notes')),
+        ],
+      ),
+      onSubmit: () async {
+        if (name.text.trim().isEmpty) return 'Enter the customer name.';
+        if (phone.text.trim().isEmpty) return 'Enter the phone number.';
+        await _state.api.put('/api/customers/${cust['id']}', {
+          'full_name': name.text.trim(),
+          'phone': phone.text.trim(),
+          'email': email.text.trim(),
+          'notes': notes.text.trim(),
+        });
+        return null;
+      },
+    );
+    name.dispose();
+    phone.dispose();
+    email.dispose();
+    notes.dispose();
+    if (ok && mounted) {
+      setState(() => _notice = 'Customer updated.');
+      _load(silent: true);
+    }
+    return ok;
+  }
+
+  Future<bool> _adjustLoyalty(Map<String, dynamic> cust) async {
+    final deltaCtrl = TextEditingController();
+    final reasonCtrl = TextEditingController();
+    final ok = await showViolaForm(
+      context,
+      title: 'Adjust loyalty points: ${cust['full_name']}',
+      subtitle: 'Current balance: ${toInt(cust['loyalty_points'])} points',
+      confirmLabel: 'Apply adjustment',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: deltaCtrl,
+            keyboardType: const TextInputType.numberWithOptions(signed: true),
+            decoration: const InputDecoration(labelText: 'Points change (e.g. 50 or -20)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: reasonCtrl,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Reason'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        final d = int.tryParse(deltaCtrl.text.trim());
+        if (d == null || d == 0) return 'Enter a non-zero integer (e.g. 50 or -20).';
+        await _state.api.post('/api/customers/${cust['id']}/loyalty', {
+          'points_delta': d,
+          'reason': reasonCtrl.text.trim(),
+        });
+        return null;
+      },
+    );
+    deltaCtrl.dispose();
+    reasonCtrl.dispose();
+    if (ok && mounted) {
+      setState(() => _notice = 'Loyalty points updated.');
+      _load(silent: true);
+    }
+    return ok;
+  }
+
+  Future<bool> _deleteCustomer(Map<String, dynamic> cust) async {
+    final ok = await showViolaForm(
+      context,
+      title: 'Delete ${cust['full_name']}?',
+      subtitle: 'Past bills keep their amounts, but the customer link is cleared.',
+      confirmLabel: 'Delete customer',
+      builder: (_, __, ___) => Text('Delete customer "${cust['full_name']}" (${cust['phone']})?', style: ViolaType.body14),
+      onSubmit: () async {
+        await _state.api.delete('/api/customers/${cust['id']}');
+        return null;
+      },
+    );
+    if (ok && mounted) {
+      setState(() => _notice = 'Customer deleted.');
+      _load(silent: true);
+    }
+    return ok;
+  }
+
+  Future<void> _openStaffForm([Map<String, dynamic>? existing]) async {
+    final editing = existing != null;
+    final fullCtrl = TextEditingController(text: existing?['full_name']?.toString() ?? '');
+    final userCtrl = TextEditingController(text: existing?['username']?.toString() ?? '');
+    final emailCtrl = TextEditingController(text: existing?['email']?.toString() ?? '');
+    final phoneCtrl = TextEditingController(text: existing?['phone']?.toString() ?? '');
+    final passCtrl = TextEditingController();
+    final pinCtrl = TextEditingController();
+    var isActive = existing?['is_active'] != false;
+
+    final ok = await showViolaForm(
+      context,
+      title: editing ? 'Edit ${existing['full_name']}' : 'New Manager account',
+      subtitle: editing ? '@${existing['username']} (${prettyCode(existing['role'])})' : 'Permissions can be tuned under Settings → Access.',
+      confirmLabel: editing ? 'Save changes' : 'Create account',
+      fullScreenOnPhone: true,
+      builder: (_, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: fullCtrl, decoration: const InputDecoration(labelText: 'Full name')),
+          const SizedBox(height: ViolaSpace.s12),
+          if (!editing) ...[
+            TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username')),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
+          TextField(controller: emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: passCtrl,
+            obscureText: true,
+            decoration: InputDecoration(labelText: editing ? 'New password (leave blank to keep)' : 'Password'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: pinCtrl,
+            obscureText: true,
+            keyboardType: TextInputType.number,
+            decoration: InputDecoration(labelText: editing ? 'New 4-digit PIN (optional)' : '4-digit approval PIN (optional)'),
+          ),
+          if (editing && toInt(existing['id']) != toInt(_state.currentUser?['id']))
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Active account'),
+              value: isActive,
+              onChanged: (v) {
+                isActive = v;
+                refresh();
+              },
+            ),
+        ],
+      ),
+      onSubmit: () async {
+        if (fullCtrl.text.trim().isEmpty) return 'Enter full name.';
+        if (emailCtrl.text.trim().isEmpty) return 'Enter email.';
+        if (!editing) {
+          if (userCtrl.text.trim().isEmpty) return 'Enter username.';
+          if (passCtrl.text.length < 4) return 'Password must be at least 4 characters.';
+          await _state.api.post('/api/staff', {
+            'branch_id': _state.activeBranchId,
+            'full_name': fullCtrl.text.trim(),
+            'username': userCtrl.text.trim(),
+            'email': emailCtrl.text.trim(),
+            'phone': phoneCtrl.text.trim(),
+            'role': 'manager',
+            'password': passCtrl.text,
+            if (pinCtrl.text.trim().isNotEmpty) 'approval_pin': pinCtrl.text.trim(),
+          });
+        } else {
+          await _state.api.put('/api/staff/${existing['id']}', {
+            'full_name': fullCtrl.text.trim(),
+            'email': emailCtrl.text.trim(),
+            'phone': phoneCtrl.text.trim(),
+            'is_active': isActive,
+            if (passCtrl.text.isNotEmpty) 'password': passCtrl.text,
+            if (pinCtrl.text.trim().isNotEmpty) 'approval_pin': pinCtrl.text.trim(),
+          });
+        }
+        return null;
+      },
+    );
+    fullCtrl.dispose();
+    userCtrl.dispose();
+    emailCtrl.dispose();
+    phoneCtrl.dispose();
+    passCtrl.dispose();
+    pinCtrl.dispose();
+    if (!ok || !mounted) return;
+    setState(() => _notice = editing ? 'Staff account updated.' : 'Manager account created.');
     _load(silent: true);
   }
 
@@ -275,6 +486,48 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_canAddCustomer || _canManageLoyalty) ...[
+                Wrap(
+                  spacing: ViolaSpace.s8,
+                  runSpacing: ViolaSpace.s8,
+                  children: [
+                    if (_canAddCustomer)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final changed = await _editCustomer(cust);
+                          if (changed) {
+                            future = fetch();
+                            refresh();
+                          }
+                        },
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('Edit'),
+                      ),
+                    if (_canManageLoyalty)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final changed = await _adjustLoyalty(cust);
+                          if (changed) {
+                            future = fetch();
+                            refresh();
+                          }
+                        },
+                        icon: const Icon(Icons.stars_outlined, size: 18),
+                        label: const Text('Adjust points'),
+                      ),
+                    if (_canAddCustomer)
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          final deleted = await _deleteCustomer(cust);
+                          if (deleted && ctx.mounted) Navigator.pop(ctx);
+                        },
+                        icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+                        label: const Text('Delete', style: TextStyle(color: ViolaColors.danger)),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: ViolaSpace.s16),
+              ],
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -380,6 +633,12 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
         onPressed: _loading ? null : _addCustomer,
         icon: const Icon(Icons.person_add_outlined, size: 20),
         label: const Text('New customer'),
+      );
+    } else if (section == 'staff' && _canManageStaff) {
+      primary = ElevatedButton.icon(
+        onPressed: _loading ? null : () => _openStaffForm(),
+        icon: const Icon(Icons.person_add_outlined, size: 20),
+        label: const Text('New Manager'),
       );
     } else if (section == 'attendance' && _canClock) {
       final open = _myOpenShift != null;
@@ -832,6 +1091,13 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
                             color: s['is_active'] == false ? ViolaColors.warning : ViolaColors.success,
                           ),
                         ),
+                        if (_canManageStaff) ...[
+                          const SizedBox(height: ViolaSpace.s4),
+                          OutlinedButton(
+                            onPressed: () => _openStaffForm(s),
+                            child: const Text('Edit'),
+                          ),
+                        ],
                       ],
                     ),
                   ],

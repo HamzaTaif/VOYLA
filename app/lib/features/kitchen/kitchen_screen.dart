@@ -170,12 +170,7 @@ class _KitchenScreenState extends State<KitchenScreen> {
 
   Duration _wait(_Ticket t) => Duration(seconds: t.baseWaitSeconds) + _now.difference(_fetchedAt);
 
-  Future<void> _advance(_Ticket t) async {
-    final next = switch (t.status) {
-      'new' => 'preparing',
-      'preparing' => 'ready',
-      _ => 'served',
-    };
+  Future<void> _setStatus(_Ticket t, String next) async {
     setState(() {
       _busy.add(t.key);
       _cardErrors.remove(t.key);
@@ -190,6 +185,23 @@ class _KitchenScreenState extends State<KitchenScreen> {
     if (mounted) setState(() => _busy.remove(t.key));
     await _load(silent: true);
   }
+
+  Future<void> _advance(_Ticket t) => _setStatus(
+        t,
+        switch (t.status) {
+          'new' => 'preparing',
+          'preparing' => 'ready',
+          _ => 'served',
+        },
+      );
+
+  Future<void> _stepBack(_Ticket t) => _setStatus(
+        t,
+        switch (t.status) {
+          'ready' => 'preparing',
+          _ => 'new',
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -414,20 +426,37 @@ class _KitchenScreenState extends State<KitchenScreen> {
           ],
           const SizedBox(height: ViolaSpace.s16),
           if (widget.state.hasPerm(Permissions.kitchenUpdateStatus))
-            SizedBox(
-              height: 56,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(textStyle: ViolaType.body16Semi),
-                onPressed: busy ? null : () => _advance(t),
-                icon: busy
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: ViolaColors.muted),
-                      )
-                    : Icon(icon, size: 22),
-                label: Text(label),
-              ),
+            Row(
+              children: [
+                if (t.status != 'new') ...[
+                  SizedBox(
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: busy ? null : () => _stepBack(t),
+                      icon: const Icon(Icons.undo_outlined, size: 20),
+                      label: const Text('Back'),
+                    ),
+                  ),
+                  const SizedBox(width: ViolaSpace.s8),
+                ],
+                Expanded(
+                  child: SizedBox(
+                    height: 56,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(textStyle: ViolaType.body16Semi),
+                      onPressed: busy ? null : () => _advance(t),
+                      icon: busy
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2, color: ViolaColors.muted),
+                            )
+                          : Icon(icon, size: 22),
+                      label: Text(label),
+                    ),
+                  ),
+                ),
+              ],
             ),
         ],
       ),

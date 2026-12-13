@@ -47,10 +47,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   // Business form
   final _bizCtrls = <String, TextEditingController>{
-    for (final k in ['name', 'legal_name', 'ntn', 'phone', 'email', 'default_tax_rate', 'receipt_header', 'receipt_footer'])
+    for (final k in [
+      'name',
+      'legal_name',
+      'ntn',
+      'strn',
+      'phone',
+      'email',
+      'default_tax_rate',
+      'loyalty_earn_pkr_per_point',
+      'loyalty_redeem_pkr_per_point',
+      'receipt_header',
+      'receipt_footer',
+    ])
       k: TextEditingController(),
   };
   bool _bizSaving = false;
+  bool _accessFetched = false;
 
   ViolaAppState get s => widget.state;
 
@@ -102,13 +115,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _loadError = null;
     });
     try {
-      final res = await s.api.get('/api/settings/business');
+      final bizFut = s.api.get('/api/settings/business');
+      final printersFut = s.api.get('/api/printers');
+      final conflictsFut = s.hasPerm(Permissions.managerApprove)
+          ? s.api.get('/api/sync/conflicts')
+          : Future.value(<String, dynamic>{'conflicts': []});
+
+      final res = await bizFut;
+      final printersRes = await printersFut;
+      final conflictsRes = await conflictsFut;
+
       _business = res['business'] as Map<String, dynamic>?;
       _branches = (res['branches'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-      _printers = ((await s.api.get('/api/printers'))['printers'] as List? ?? []).cast<Map<String, dynamic>>();
-      if (s.hasPerm(Permissions.managerApprove)) {
-        _conflicts = ((await s.api.get('/api/sync/conflicts'))['conflicts'] as List? ?? []).cast<Map<String, dynamic>>();
-      }
+      _printers = (printersRes['printers'] as List? ?? []).cast<Map<String, dynamic>>();
+      _conflicts = (conflictsRes['conflicts'] as List? ?? []).cast<Map<String, dynamic>>();
       final b = _business ?? {};
       for (final e in _bizCtrls.entries) {
         e.value.text = (b[e.key] ?? '').toString();
@@ -139,13 +159,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       _accessError = e.toString();
     } finally {
+      _accessFetched = true;
       if (mounted) setState(() => _accessLoading = false);
     }
   }
 
   void _pickUser(Map<String, dynamic> u) {
     _accessUserId = u['id'] as int;
-    _draftPerms = ((u['permissions'] as List?) ?? []).map((e) => e.toString()).toSet();
+    _draftPerms = ((u['permissions'] as List?) ?? [])
+        .map((e) => e.toString())
+        .where((k) => !Permissions.alwaysOn.contains(k))
+        .toSet();
     _draftActive = u['is_active'] == true;
   }
 
@@ -154,8 +178,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (id == null) return;
     setState(() => _accessSaving = true);
     try {
+      final cleanPerms = _draftPerms.where((k) => !Permissions.alwaysOn.contains(k)).toList();
       await s.api.put('/api/access/users/$id', {
-        'permissions': reset ? null : _draftPerms.toList(),
+        'permissions': reset ? null : cleanPerms,
         'is_active': _draftActive,
       });
       await _loadAccess();
@@ -170,14 +195,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveBusiness() async {
+    final rate = num.tryParse(_bizCtrls['default_tax_rate']!.text.trim());
+    if (rate == null || rate < 0 || rate > 100) {
+      showToast(context, 'Enter a valid sales tax rate (0–100%).', isError: true);
+      return;
+    }
+    final earn = int.tryParse(_bizCtrls['loyalty_earn_pkr_per_point']!.text.trim());
+    final redeem = int.tryParse(_bizCtrls['loyalty_redeem_pkr_per_point']!.text.trim());
     setState(() => _bizSaving = true);
     try {
+      const numericKeys = {
+        'default_tax_rate',
+        'loyalty_earn_pkr_per_point',
+        'loyalty_redeem_pkr_per_point',
+      };
       final body = <String, dynamic>{
         for (final e in _bizCtrls.entries)
-          if (e.key != 'default_tax_rate') e.key: e.value.text.trim(),
+          if (!numericKeys.contains(e.key)) e.key: e.value.text.trim(),
+        'default_tax_rate': rate,
+        if (earn != null && earn > 0) 'loyalty_earn_pkr_per_point': earn,
+        if (redeem != null && redeem > 0) 'loyalty_redeem_pkr_per_point': redeem,
       };
-      final rate = num.tryParse(_bizCtrls['default_tax_rate']!.text.trim());
-      if (rate != null) body['default_tax_rate'] = rate;
       await s.api.put('/api/settings/business', body);
       await _load();
       if (mounted) showToast(context, 'Business details saved.');
@@ -188,28 +226,125 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _addBranch() async {
+    final codeCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final cityCtrl = TextEditingController(text: 'Peshawar');
+    final addrCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final taxCtrl = TextEditingController(text: (_business?['default_tax_rate'] ?? '16').toString());
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add branch'),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Branch code (e.g. ISB-F6)')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Branch name')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'City')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address (optional)')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone (optional)')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(
+                  controller: taxCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Sales tax rate (%)'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add branch')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      try {
+        if (codeCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) {
+          throw Exception('Branch code and name are required.');
+        }
+        await s.api.post('/api/branches', {
+          'code': codeCtrl.text.trim().toUpperCase(),
+          'name': nameCtrl.text.trim(),
+          'city': cityCtrl.text.trim(),
+          'address': addrCtrl.text.trim(),
+          'phone': phoneCtrl.text.trim(),
+          'tax_rate': num.tryParse(taxCtrl.text.trim()) ?? 16.0,
+          'kpra_route_mode': 'simulator',
+        });
+        await s.refreshSession();
+        await _load();
+        if (mounted) showToast(context, 'Branch added.');
+      } catch (e) {
+        if (mounted) showToast(context, e.toString(), isError: true);
+      }
+    }
+    codeCtrl.dispose();
+    nameCtrl.dispose();
+    cityCtrl.dispose();
+    addrCtrl.dispose();
+    phoneCtrl.dispose();
+    taxCtrl.dispose();
+  }
+
   Future<void> _editBranchKpra(Map<String, dynamic> br) async {
-    String mode = br['kpra_route_mode'] as String? ?? 'windows_utility';
+    String mode = br['kpra_route_mode'] as String? ?? 'simulator';
+    bool kpraEnabled = br['kpra_enabled'] != false;
+    final nameCtrl = TextEditingController(text: br['name']?.toString() ?? '');
+    final addrCtrl = TextEditingController(text: br['address']?.toString() ?? '');
+    final phoneCtrl = TextEditingController(text: br['phone']?.toString() ?? '');
+    final taxCtrl = TextEditingController(text: br['tax_rate']?.toString() ?? '16');
     final ntnCtrl = TextEditingController(text: br['kpra_ntn']?.toString() ?? '');
     final posCtrl = TextEditingController(text: br['kpra_pos_id']?.toString() ?? '');
     final keyCtrl = TextEditingController();
+    final savedUtil = (br['kpra_utility_url']?.toString() ?? '').trim();
     final utilCtrl = TextEditingController(
-      text: br['kpra_utility_url']?.toString() ?? 'http://localhost:3000/api/invoice',
+      text: savedUtil.isEmpty ? 'http://localhost:3000/api/invoice' : savedUtil,
     );
 
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: Text('KPRA connection: ${br['name']}'),
+          title: Text('Branch & KPRA: ${br['name']}'),
           content: SizedBox(
-            width: 440,
+            width: 460,
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Branch name')),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address')),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone')),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: taxCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Tax rate (%)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('KPRA tax invoicing enabled'),
+                    value: kpraEnabled,
+                    onChanged: (v) => setDlg(() => kpraEnabled = v),
+                  ),
+                  const SizedBox(height: ViolaSpace.s8),
                   DropdownButtonFormField<String>(
-                    initialValue: mode,
+                    initialValue: KpraRouteMode.values.any((m) => m.code == mode) ? mode : 'simulator',
                     isExpanded: true,
                     decoration: const InputDecoration(labelText: 'KPRA submission route'),
                     items: KpraRouteMode.values.map((m) => DropdownMenuItem(value: m.code, child: Text(m.label))).toList(),
@@ -223,7 +358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   TextField(
                     controller: keyCtrl,
                     obscureText: true,
-                    decoration: const InputDecoration(labelText: 'KPRA API key (leave blank to keep the saved key)'),
+                    decoration: const InputDecoration(labelText: 'KPRA API key (leave blank to keep saved key)'),
                   ),
                   const SizedBox(height: ViolaSpace.s12),
                   TextField(controller: utilCtrl, decoration: const InputDecoration(labelText: 'Windows utility address')),
@@ -241,22 +376,185 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok == true) {
       try {
         await s.api.put('/api/branches/${br['id']}', {
+          'name': nameCtrl.text.trim(),
+          'address': addrCtrl.text.trim(),
+          'phone': phoneCtrl.text.trim(),
+          'tax_rate': num.tryParse(taxCtrl.text.trim()),
+          'kpra_enabled': kpraEnabled,
           'kpra_route_mode': mode,
           'kpra_ntn': ntnCtrl.text.trim(),
           'kpra_pos_id': posCtrl.text.trim(),
           if (keyCtrl.text.trim().isNotEmpty) 'kpra_api_key': keyCtrl.text.trim(),
           'kpra_utility_url': utilCtrl.text.trim(),
         });
-        if (mounted) showToast(context, 'KPRA connection saved.');
+        await s.refreshSession();
+        if (mounted) showToast(context, 'Branch and KPRA settings saved.');
         _load();
       } catch (e) {
         if (mounted) showToast(context, e.toString(), isError: true);
       }
     }
+    nameCtrl.dispose();
+    addrCtrl.dispose();
+    phoneCtrl.dispose();
+    taxCtrl.dispose();
     ntnCtrl.dispose();
     posCtrl.dispose();
     keyCtrl.dispose();
     utilCtrl.dispose();
+  }
+
+  Future<void> _openPrinterForm([Map<String, dynamic>? existing]) async {
+    final editing = existing != null;
+    final nameCtrl = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final hostCtrl = TextEditingController(text: existing?['host']?.toString() ?? '192.168.1.50');
+    final portCtrl = TextEditingController(text: (existing?['port'] ?? 9100).toString());
+    final devCtrl = TextEditingController(text: existing?['device_name']?.toString() ?? '');
+    String role = existing?['role']?.toString() ?? 'receipt';
+    String station = existing?['station']?.toString() ?? 'all';
+    int width = toInt(existing?['paper_width_mm'], 80);
+    String conn = existing?['connection_type']?.toString() ?? 'network';
+    bool isDef = existing?['is_default'] == true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: Text(editing ? 'Edit printer' : 'Add printer'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Printer name')),
+                  const SizedBox(height: ViolaSpace.s12),
+                  DropdownButtonFormField<String>(
+                    initialValue: role,
+                    decoration: const InputDecoration(labelText: 'Role'),
+                    items: const [
+                      DropdownMenuItem(value: 'receipt', child: Text('Customer receipt')),
+                      DropdownMenuItem(value: 'kitchen', child: Text('Kitchen ticket')),
+                    ],
+                    onChanged: (v) => setDlg(() => role = v ?? 'receipt'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  DropdownButtonFormField<String>(
+                    initialValue: station,
+                    decoration: const InputDecoration(labelText: 'Station'),
+                    items: const [
+                      DropdownMenuItem(value: 'all', child: Text('All')),
+                      DropdownMenuItem(value: 'espresso_bar', child: Text('Espresso bar')),
+                      DropdownMenuItem(value: 'hot_kitchen', child: Text('Hot kitchen')),
+                      DropdownMenuItem(value: 'bakery', child: Text('Bakery')),
+                    ],
+                    onChanged: (v) => setDlg(() => station = v ?? 'all'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  DropdownButtonFormField<int>(
+                    initialValue: width == 58 ? 58 : 80,
+                    decoration: const InputDecoration(labelText: 'Paper width'),
+                    items: const [
+                      DropdownMenuItem(value: 80, child: Text('80 mm')),
+                      DropdownMenuItem(value: 58, child: Text('58 mm')),
+                    ],
+                    onChanged: (v) => setDlg(() => width = v ?? 80),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  DropdownButtonFormField<String>(
+                    initialValue: conn,
+                    decoration: const InputDecoration(labelText: 'Connection type'),
+                    items: const [
+                      DropdownMenuItem(value: 'network', child: Text('Network TCP/IP')),
+                      DropdownMenuItem(value: 'windows_spooler', child: Text('Windows printer')),
+                      DropdownMenuItem(value: 'simulated', child: Text('Simulated (no paper)')),
+                    ],
+                    onChanged: (v) => setDlg(() => conn = v ?? 'network'),
+                  ),
+                  if (conn == 'network') ...[
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(controller: hostCtrl, decoration: const InputDecoration(labelText: 'Printer IP address')),
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(
+                      controller: portCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Port (usually 9100)'),
+                    ),
+                  ],
+                  if (conn == 'windows_spooler') ...[
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(controller: devCtrl, decoration: const InputDecoration(labelText: 'Windows printer name')),
+                  ],
+                  const SizedBox(height: ViolaSpace.s8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Default printer for this role'),
+                    value: isDef,
+                    onChanged: (v) => setDlg(() => isDef = v),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text(editing ? 'Save' : 'Add')),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) {
+      try {
+        if (nameCtrl.text.trim().isEmpty) throw Exception('Printer name is required.');
+        final body = {
+          'branch_id': s.activeBranchId,
+          'name': nameCtrl.text.trim(),
+          'role': role,
+          'station': station,
+          'paper_width_mm': width,
+          'connection_type': conn,
+          'host': hostCtrl.text.trim(),
+          'port': int.tryParse(portCtrl.text.trim()) ?? 9100,
+          'device_name': devCtrl.text.trim(),
+          'is_default': isDef,
+        };
+        if (editing) {
+          await s.api.put('/api/printers/${existing['id']}', body);
+        } else {
+          await s.api.post('/api/printers', body);
+        }
+        await _load();
+        if (mounted) showToast(context, editing ? 'Printer updated.' : 'Printer added.');
+      } catch (e) {
+        if (mounted) showToast(context, e.toString(), isError: true);
+      }
+    }
+    nameCtrl.dispose();
+    hostCtrl.dispose();
+    portCtrl.dispose();
+    devCtrl.dispose();
+  }
+
+  Future<void> _deletePrinter(Map<String, dynamic> p) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${p['name']}?'),
+        content: const Text('This removes the printer configuration.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await s.api.delete('/api/printers/${p['id']}');
+      await _load();
+      if (mounted) showToast(context, 'Printer removed.');
+    } catch (e) {
+      if (mounted) showToast(context, e.toString(), isError: true);
+    }
   }
 
   @override
@@ -364,12 +662,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          field('name', 'Café name'),
+          field('name', 'Business name'),
           field('legal_name', 'Legal name'),
           field('ntn', 'NTN'),
+          field('strn', 'STRN'),
           field('phone', 'Phone'),
           field('email', 'Email'),
           field('default_tax_rate', 'Sales tax rate (%)', numeric: true),
+          field('loyalty_earn_pkr_per_point', 'PKR spent per loyalty point earned', numeric: true),
+          field('loyalty_redeem_pkr_per_point', 'PKR value per loyalty point redeemed', numeric: true),
           field('receipt_header', 'Receipt header', lines: 2),
           field('receipt_footer', 'Receipt footer', lines: 2),
           Align(
@@ -389,10 +690,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _kpraPanel() {
     if (_branches.isEmpty) {
-      return const EmptyStatePanel(icon: Icons.inbox_outlined, title: 'No branches yet', message: 'Add a branch before connecting KPRA.');
+      return EmptyStatePanel(
+        icon: Icons.inbox_outlined,
+        title: 'No branches yet',
+        message: 'Add a branch before connecting KPRA.',
+        actionLabel: 'Add branch',
+        onAction: _addBranch,
+      );
     }
     return ViolaPanel(
-      title: 'KPRA connection by branch',
+      title: 'Branches & KPRA connection',
+      trailing: ElevatedButton.icon(
+        onPressed: _addBranch,
+        icon: const Icon(Icons.add_outlined, size: 18),
+        label: const Text('Add branch'),
+      ),
       child: Column(
         children: [
           for (var i = 0; i < _branches.length; i++) ...[
@@ -402,8 +714,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               minVerticalPadding: ViolaSpace.s8,
               title: Text('${_branches[i]['name']} (${_branches[i]['code']})', style: ViolaType.body16Semi),
               subtitle: Text(
-                'Route: ${prettyCode(_branches[i]['kpra_route_mode'])} • POS ID: ${_branches[i]['kpra_pos_id'] ?? '-'} • '
-                'API key: ${_branches[i]['kpra_key_configured'] == true ? 'saved on the server' : 'not set'}',
+                'Tax: ${_branches[i]['tax_rate']}% • Route: ${prettyCode(_branches[i]['kpra_route_mode'])} • POS ID: ${_branches[i]['kpra_pos_id'] ?? '-'} • '
+                'API key: ${_branches[i]['kpra_key_configured'] == true ? 'saved' : 'not set'}',
                 style: ViolaType.body14.copyWith(color: ViolaColors.muted),
               ),
               trailing: OutlinedButton(onPressed: () => _editBranchKpra(_branches[i]), child: const Text('Edit')),
@@ -416,10 +728,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _printersPanel() {
     if (_printers.isEmpty) {
-      return const EmptyStatePanel(icon: Icons.inbox_outlined, title: 'No printers set up', message: 'Receipt and kitchen printers appear here once added.');
+      return EmptyStatePanel(
+        icon: Icons.inbox_outlined,
+        title: 'No printers set up',
+        message: 'Receipt and kitchen printers appear here once added.',
+        actionLabel: 'Add printer',
+        onAction: () => _openPrinterForm(),
+      );
     }
     return ViolaPanel(
       title: 'Receipt and kitchen printers (58 mm and 80 mm)',
+      trailing: ElevatedButton.icon(
+        onPressed: () => _openPrinterForm(),
+        icon: const Icon(Icons.add_outlined, size: 18),
+        label: const Text('Add printer'),
+      ),
       child: Column(
         children: [
           for (var i = 0; i < _printers.length; i++) ...[
@@ -433,10 +756,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 '${_printers[i]['connection_type'] == 'simulated' ? 'Simulated (no paper)' : '${prettyCode(_printers[i]['connection_type'])} ${_printers[i]['host']}:${_printers[i]['port']}'}',
                 style: ViolaType.body14.copyWith(color: ViolaColors.muted),
               ),
-              trailing: OutlinedButton.icon(
-                onPressed: () => _testPrinter(_printers[i]),
-                icon: const Icon(Icons.print_outlined, size: 20),
-                label: const Text('Test print'),
+              trailing: Wrap(
+                spacing: ViolaSpace.s8,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => _openPrinterForm(_printers[i]),
+                    child: const Text('Edit'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _testPrinter(_printers[i]),
+                    icon: const Icon(Icons.print_outlined, size: 18),
+                    label: const Text('Test'),
+                  ),
+                  IconButton(
+                    tooltip: 'Remove printer',
+                    onPressed: () => _deletePrinter(_printers[i]),
+                    icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
+                  ),
+                ],
               ),
             ),
           ],
@@ -448,14 +785,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _testPrinter(Map<String, dynamic> p) async {
     try {
       final r = await s.api.post('/api/printers/${p['id']}/test');
-      final job = r['print_job'] as Map<String, dynamic>;
+      final job = (r['print_job'] as Map<String, dynamic>?) ?? {};
       if (!mounted) return;
       await showDialog<void>(
         context: context,
         builder: (_) => ReceiptStatusDialog(
           state: s,
           title: 'Test print: ${p['name']}',
-          receiptText: job['payload_text'].toString(),
+          receiptText: (job['payload_text'] ?? '').toString(),
           printJob: job,
         ),
       );
@@ -549,11 +886,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _accessPanel(EdgeInsets pad) {
     if (_accessLoading && _users.isEmpty) return const Center(child: CircularProgressIndicator());
     if (_accessError != null) return ErrorRetryPanel(message: _accessError!, onRetry: _loadAccess);
-    if (_users.isEmpty) {
+    if (_users.isEmpty && !_accessFetched) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _users.isEmpty && !_accessLoading && _accessError == null) _loadAccess();
+        if (mounted && !_accessFetched && !_accessLoading && _accessError == null) _loadAccess();
       });
       return const Center(child: CircularProgressIndicator());
+    }
+    if (_users.isEmpty) {
+      return EmptyStatePanel(
+        icon: Icons.lock_person_outlined,
+        title: 'No user accounts',
+        message: 'Create a Manager account under Operations → Customers and staff.',
+        actionLabel: 'Refresh',
+        onAction: _loadAccess,
+      );
     }
     final managers = _users.where((u) => u['role'] == 'manager').toList();
     final owners = _users.where((u) => u['role'] == 'owner').toList();

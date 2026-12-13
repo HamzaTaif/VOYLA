@@ -283,7 +283,7 @@ class _PosShiftViewState extends State<PosShiftView> {
       _printerMessage = null;
     });
     try {
-      final res = await widget.state.api.get('/api/printers');
+      final res = await widget.state.api.get('/api/printers?branch_id=${widget.state.activeBranchId}');
       final printers = (res['printers'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       final receipt = printers.where((p) => p['role'] == 'receipt' && p['is_active'] != false).toList();
       final printer = receipt.where((p) => p['is_default'] == true).firstOrNull ?? receipt.firstOrNull ?? printers.firstOrNull;

@@ -194,10 +194,14 @@ class _AccountingScreenState extends State<AccountingScreen> {
   }
 
   Future<void> _recordExpense() async {
-    final expAccs = _accounts.where((a) => a['account_type'] == 'expense').toList();
-    final payAccs = _accounts.where((a) => a['sub_type'] == 'cash' || a['sub_type'] == 'bank').toList();
+    final expAccs = _accounts
+        .where((a) => a['account_type'] == 'expense' && a['sub_type'] != 'cogs' && a['is_active'] != false)
+        .toList();
+    final payAccs = _accounts
+        .where((a) => (a['sub_type'] == 'cash' || a['sub_type'] == 'bank') && a['is_active'] != false)
+        .toList();
     if (expAccs.isEmpty || payAccs.isEmpty) {
-      showToast(context, 'No expense or cash/bank accounts are set up yet.', isError: true);
+      showToast(context, 'No operating expense or cash/bank accounts are set up yet.', isError: true);
       return;
     }
     final done = await showDialog<bool>(
@@ -208,6 +212,140 @@ class _AccountingScreenState extends State<AccountingScreen> {
       if (mounted) {
         setState(() => _section = 'expenses');
         showToast(context, 'Expense recorded.');
+      }
+      _load(silent: true);
+    }
+  }
+
+  Future<void> _deleteExpense(Map<String, dynamic> e) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete expense ${e['voucher_number']}?'),
+        content: const Text('This reverses its journal entry and removes the expense record.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await widget.state.api.delete('/api/accounting/expenses/${e['id']}');
+      if (mounted) showToast(context, 'Expense deleted and journal reversed.');
+      _load(silent: true);
+    } catch (err) {
+      if (mounted) showToast(context, err.toString(), isError: true);
+    }
+  }
+
+  Future<void> _manualJournal() async {
+    final active = _accounts.where((a) => a['is_active'] != false).toList();
+    if (active.length < 2) {
+      showToast(context, 'At least 2 accounts are needed.', isError: true);
+      return;
+    }
+    var debitCode = active.first['code'].toString();
+    var creditCode = active.last['code'].toString();
+    final amtCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    String? err;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Manual journal entry'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (err != null) ...[
+                    Container(
+                      padding: const EdgeInsets.all(ViolaSpace.s8),
+                      decoration: BoxDecoration(
+                        color: ViolaColors.dangerBg,
+                        borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                        border: Border.all(color: ViolaColors.dangerBorder),
+                      ),
+                      child: Text(err!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger)),
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                  ],
+                  DropdownButtonFormField<String>(
+                    initialValue: debitCode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Debit account'),
+                    items: [for (final a in active) DropdownMenuItem(value: a['code'].toString(), child: Text('${a['code']} - ${a['name']}'))],
+                    onChanged: (v) => setDlg(() => debitCode = v ?? debitCode),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  DropdownButtonFormField<String>(
+                    initialValue: creditCode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Credit account'),
+                    items: [for (final a in active) DropdownMenuItem(value: a['code'].toString(), child: Text('${a['code']} - ${a['name']}'))],
+                    onChanged: (v) => setDlg(() => creditCode = v ?? creditCode),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: amtCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Amount (PKR)', prefixText: 'PKR '),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: () async {
+                if (debitCode == creditCode) {
+                  setDlg(() => err = 'Debit and credit accounts must be different.');
+                  return;
+                }
+                int paisa;
+                try {
+                  paisa = Money.parse(amtCtrl.text.trim().isEmpty ? '0' : amtCtrl.text.trim()).paisa;
+                } catch (_) {
+                  setDlg(() => err = 'Enter a valid amount in PKR.');
+                  return;
+                }
+                if (paisa <= 0) {
+                  setDlg(() => err = 'Enter an amount greater than 0.');
+                  return;
+                }
+                try {
+                  await widget.state.api.post('/api/accounting/journals', {
+                    'branch_id': widget.state.activeBranchId,
+                    'description': descCtrl.text.trim().isEmpty ? 'Manual journal entry' : descCtrl.text.trim(),
+                    'lines': [
+                      {'account_code': debitCode, 'debit_paisa': paisa, 'credit_paisa': 0},
+                      {'account_code': creditCode, 'debit_paisa': 0, 'credit_paisa': paisa},
+                    ],
+                  });
+                  if (ctx.mounted) Navigator.pop(ctx, true);
+                } catch (e) {
+                  setDlg(() => err = e.toString());
+                }
+              },
+              child: const Text('Post entry'),
+            ),
+          ],
+        ),
+      ),
+    );
+    amtCtrl.dispose();
+    descCtrl.dispose();
+    if (ok == true) {
+      if (mounted) {
+        setState(() => _section = 'journals');
+        showToast(context, 'Journal entry posted.');
       }
       _load(silent: true);
     }
@@ -247,6 +385,12 @@ class _AccountingScreenState extends State<AccountingScreen> {
             title: 'Profit and expenses',
             subtitle: updated ?? 'Profit, expenses, cash and the ledger',
             actions: [
+              if (_canPost)
+                OutlinedButton.icon(
+                  onPressed: _hasData ? _manualJournal : null,
+                  icon: const Icon(Icons.book_outlined, size: 18),
+                  label: const Text('Manual journal'),
+                ),
               OutlinedButton.icon(
                 onPressed: _refreshing ? null : () => _load(),
                 icon: const Icon(Icons.refresh_outlined, size: 18),
@@ -476,6 +620,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
                     Expanded(flex: 3, child: _hdr('Expense account')),
                     Expanded(flex: 3, child: _hdr('Paid from')),
                     Expanded(flex: 2, child: _hdr('Amount', right: true)),
+                    if (widget.state.hasPerm(Permissions.accountingReverse)) const SizedBox(width: 48),
                   ],
                 ),
           rows: [
@@ -510,6 +655,15 @@ class _AccountingScreenState extends State<AccountingScreen> {
         Expanded(flex: 3, child: Text(e['expense_account_name'].toString(), style: ViolaType.body14)),
         Expanded(flex: 3, child: Text(e['payment_account_name'].toString(), style: ViolaType.body14)),
         Expanded(flex: 2, child: Text(formatPkr(e['amount_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
+        if (widget.state.hasPerm(Permissions.accountingReverse))
+          SizedBox(
+            width: 48,
+            child: IconButton(
+              tooltip: 'Delete expense',
+              onPressed: () => _deleteExpense(e),
+              icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+            ),
+          ),
       ],
     );
   }
@@ -1109,7 +1263,13 @@ class _ExpenseDialogState extends State<_ExpenseDialog> {
   }
 
   Future<void> _save() async {
-    final paisa = Money.parse(_amount.text.trim().isEmpty ? '0' : _amount.text.trim()).paisa;
+    int paisa;
+    try {
+      paisa = Money.parse(_amount.text.trim().isEmpty ? '0' : _amount.text.trim()).paisa;
+    } catch (_) {
+      setState(() => _error = 'Enter a valid amount in PKR, for example 1500 or 1500.50.');
+      return;
+    }
     if (paisa <= 0) {
       setState(() => _error = 'Enter an amount greater than 0.');
       return;

@@ -230,8 +230,67 @@ class _MenuScreenState extends State<MenuScreen> {
         return null;
       },
     );
+    name.dispose();
     if (!ok || !mounted) return;
     setState(() => _notice = 'Category added.');
+    _load(silent: true);
+  }
+
+  Future<void> _editCategory(Map<String, dynamic> cat) async {
+    final name = TextEditingController(text: cat['name']?.toString() ?? '');
+    final sort = TextEditingController(text: toInt(cat['sort_order']).toString());
+    var station = cat['kitchen_station']?.toString() ?? 'espresso_bar';
+    if (!_stationOptions.any((s) => s.$1 == station)) station = 'espresso_bar';
+    final ok = await showViolaForm(
+      context,
+      title: 'Edit ${cat['name']}',
+      confirmLabel: 'Save category',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: name, decoration: const InputDecoration(labelText: 'Category name')),
+          const SizedBox(height: ViolaSpace.s12),
+          _stationDropdown(station, (v) => station = v),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: sort,
+            keyboardType: TextInputType.number,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Sort order'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        if (name.text.trim().isEmpty) return 'Enter the category name.';
+        await widget.state.api.put('/api/menu/categories/${cat['id']}', {
+          'name': name.text.trim(),
+          'kitchen_station': station,
+          'sort_order': int.tryParse(sort.text.trim()) ?? toInt(cat['sort_order']),
+        });
+        return null;
+      },
+    );
+    name.dispose();
+    sort.dispose();
+    if (!ok || !mounted) return;
+    setState(() => _notice = 'Category updated.');
+    _load(silent: true);
+  }
+
+  Future<void> _deleteCategory(Map<String, dynamic> cat) async {
+    final ok = await showViolaForm(
+      context,
+      title: 'Delete ${cat['name']}?',
+      subtitle: 'Empty categories can be removed permanently.',
+      confirmLabel: 'Delete category',
+      builder: (_, __, ___) => Text('Delete "${cat['name']}"?', style: ViolaType.body14),
+      onSubmit: () async {
+        await widget.state.api.delete('/api/menu/categories/${cat['id']}');
+        return null;
+      },
+    );
+    if (!ok || !mounted) return;
+    setState(() => _notice = 'Category deleted.');
     _load(silent: true);
   }
 
@@ -273,7 +332,14 @@ class _MenuScreenState extends State<MenuScreen> {
             isExpanded: true,
             decoration: const InputDecoration(labelText: 'Category'),
             items: [for (final c in _categories) DropdownMenuItem(value: toInt(c['id']), child: Text(c['name'].toString()))],
-            onChanged: (v) => catId = v ?? catId,
+            onChanged: (v) {
+              if (v == null) return;
+              catId = v;
+              final cat = _categories.where((c) => toInt(c['id']) == v).firstOrNull;
+              final ks = cat?['kitchen_station']?.toString();
+              if (ks != null && _stationOptions.any((s) => s.$1 == ks)) station = ks;
+              refresh();
+            },
           ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(controller: name, decoration: const InputDecoration(labelText: 'Item name')),
@@ -320,7 +386,11 @@ class _MenuScreenState extends State<MenuScreen> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: TextField(controller: variants[i].name, decoration: const InputDecoration(labelText: 'Option name')),
+                    child: TextField(
+                      controller: variants[i].name,
+                      onChanged: (_) => refresh(),
+                      decoration: const InputDecoration(labelText: 'Option name'),
+                    ),
                   ),
                   const SizedBox(width: ViolaSpace.s8),
                   Expanded(
@@ -405,6 +475,12 @@ class _MenuScreenState extends State<MenuScreen> {
   }
 
   Future<void> _editItem(Map<String, dynamic> item) async {
+    final itemId = toInt(item['id']);
+    var catId = toInt(item['category_id']);
+    if (!_categories.any((c) => toInt(c['id']) == catId) && _categories.isNotEmpty) {
+      catId = toInt(_categories.first['id']);
+    }
+    final sku = TextEditingController(text: item['sku']?.toString() ?? '');
     final name = TextEditingController(text: item['name']?.toString() ?? '');
     final desc = TextEditingController(text: item['description']?.toString() ?? '');
     final price = TextEditingController(text: _priceField(item['base_price_paisa']));
@@ -413,8 +489,15 @@ class _MenuScreenState extends State<MenuScreen> {
     if (!stationChoices.any((s) => s.$1 == station)) stationChoices.add((station, prettyCode(station)));
     var soldOut = item['is_sold_out'] == true;
     var active = item['is_active'] != false;
-    final variants = (item['variants'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-    final mods = (item['modifiers'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    var combo = item['is_combo'] == true;
+    final variants = List<Map<String, dynamic>>.from(
+      (item['variants'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
+    );
+    final selectedModIds = (item['modifiers'] as List<dynamic>? ?? [])
+        .cast<Map<String, dynamic>>()
+        .map((m) => toInt(m['id']))
+        .toSet();
+    var deletedItem = false;
 
     final ok = await showViolaForm(
       context,
@@ -422,11 +505,27 @@ class _MenuScreenState extends State<MenuScreen> {
       subtitle: '${_categoryName(item['category_id'])}, code ${item['sku']}',
       confirmLabel: 'Save changes',
       fullScreenOnPhone: true,
-      maxWidth: 560,
+      maxWidth: 600,
       builder: (ctx, refresh, submit) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (_categories.isNotEmpty) ...[
+            DropdownButtonFormField<int>(
+              initialValue: catId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Category'),
+              items: [for (final c in _categories) DropdownMenuItem(value: toInt(c['id']), child: Text(c['name'].toString()))],
+              onChanged: (v) => catId = v ?? catId,
+            ),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
           TextField(controller: name, decoration: const InputDecoration(labelText: 'Item name')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: sku,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(labelText: 'Short code (SKU)'),
+          ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(
             controller: price,
@@ -444,6 +543,16 @@ class _MenuScreenState extends State<MenuScreen> {
           const SizedBox(height: ViolaSpace.s12),
           TextField(controller: desc, decoration: const InputDecoration(labelText: 'Description')),
           const SizedBox(height: ViolaSpace.s8),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('This item is a combo', style: ViolaType.body14),
+            value: combo,
+            onChanged: (v) {
+              combo = v == true;
+              refresh();
+            },
+          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Sold out', style: ViolaType.body14Semi),
@@ -464,57 +573,304 @@ class _MenuScreenState extends State<MenuScreen> {
               refresh();
             },
           ),
-          if (variants.isNotEmpty) ...[
-            const Divider(),
-            const SizedBox(height: ViolaSpace.s8),
-            const Text('Sizes and options', style: ViolaType.body14Semi),
-            for (final v in variants)
-              Padding(
-                padding: const EdgeInsets.only(top: ViolaSpace.s4),
-                child: Text(
-                  '${v['name']}${toInt(v['price_delta_paisa']) == 0 ? '' : ', ${toInt(v['price_delta_paisa']) > 0 ? '+' : ''}${formatPkr(v['price_delta_paisa'])}'}'
-                  '${v['is_default'] == true ? ' (preselected)' : ''}',
-                  style: ViolaType.body14,
+          const Divider(),
+          Row(
+            children: [
+              const Expanded(child: Text('Sizes and options', style: ViolaType.body14Semi)),
+              TextButton.icon(
+                onPressed: () async {
+                  final added = await _variantForm(itemId);
+                  if (added != null) {
+                    if (added['is_default'] == true) {
+                      for (final v in variants) {
+                        v['is_default'] = false;
+                      }
+                    }
+                    variants.add(added);
+                    refresh();
+                  }
+                },
+                icon: const Icon(Icons.add_outlined, size: 18),
+                label: const Text('Add option'),
+              ),
+            ],
+          ),
+          if (variants.isEmpty)
+            Text('No sizes/options configured.', style: ViolaType.caption12)
+          else
+            for (var i = 0; i < variants.length; i++)
+              ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  '${variants[i]['name']}${variants[i]['is_default'] == true ? ' (preselected)' : ''}',
+                  style: ViolaType.body14Semi,
+                ),
+                subtitle: Text(
+                  toInt(variants[i]['price_delta_paisa']) == 0
+                      ? 'Base price'
+                      : '${toInt(variants[i]['price_delta_paisa']) > 0 ? '+' : ''}${formatPkr(variants[i]['price_delta_paisa'])}',
+                  style: ViolaType.caption12,
+                ),
+                trailing: Wrap(
+                  spacing: 4,
+                  children: [
+                    IconButton(
+                      tooltip: 'Edit option',
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      onPressed: () async {
+                        final updated = await _variantForm(itemId, existing: variants[i]);
+                        if (updated != null) {
+                          if (updated['is_default'] == true) {
+                            for (final v in variants) {
+                              v['is_default'] = false;
+                            }
+                          }
+                          variants[i] = updated;
+                          refresh();
+                        }
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Delete option',
+                      icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+                      onPressed: () async {
+                        try {
+                          await widget.state.api.delete('/api/menu/variants/${variants[i]['id']}');
+                          variants.removeAt(i);
+                          refresh();
+                        } catch (e) {
+                          if (ctx.mounted) showToast(ctx, errorText(e), isError: true);
+                        }
+                      },
+                    ),
+                  ],
                 ),
               ),
-          ],
-          if (mods.isNotEmpty) ...[
-            const SizedBox(height: ViolaSpace.s12),
-            const Text('Extras offered', style: ViolaType.body14Semi),
+          if (_modifiers.isNotEmpty) ...[
+            const Divider(),
+            const Text('Extras offered on this item', style: ViolaType.body14Semi),
             const SizedBox(height: ViolaSpace.s4),
-            Text(mods.map((m) => m['name'].toString()).join(', '), style: ViolaType.body14),
+            Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s4,
+              children: [
+                for (final m in _modifiers)
+                  FilterChip(
+                    label: Text(
+                      '${m['name']}${toInt(m['price_paisa']) > 0 ? ' (+${formatPkr(m['price_paisa'])})' : ''}',
+                    ),
+                    selected: selectedModIds.contains(toInt(m['id'])),
+                    onSelected: (sel) {
+                      final mid = toInt(m['id']);
+                      if (sel) {
+                        selectedModIds.add(mid);
+                      } else {
+                        selectedModIds.remove(mid);
+                      }
+                      refresh();
+                    },
+                  ),
+              ],
+            ),
           ],
+          const Divider(),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () async {
+                final del = await showViolaForm(
+                  ctx,
+                  title: 'Delete ${item['name']}?',
+                  subtitle: 'Items with past sales should be hidden instead of deleted.',
+                  confirmLabel: 'Delete item',
+                  builder: (_, __, ___) => Text('Permanently delete "${item['name']}"?', style: ViolaType.body14),
+                  onSubmit: () async {
+                    await widget.state.api.delete('/api/menu/items/$itemId');
+                    return null;
+                  },
+                );
+                if (del && ctx.mounted) {
+                  deletedItem = true;
+                  Navigator.pop(ctx, true);
+                }
+              },
+              icon: const Icon(Icons.delete_outline, color: ViolaColors.danger, size: 20),
+              label: const Text('Delete item', style: TextStyle(color: ViolaColors.danger)),
+            ),
+          ),
         ],
       ),
       onSubmit: () async {
+        if (deletedItem) return null;
         if (name.text.trim().isEmpty) return 'Enter the item name.';
+        if (sku.text.trim().isEmpty) return 'Enter a short code (SKU).';
         final base = _paisaFrom(price.text);
         if (base == null || base <= 0) return 'Enter a price in PKR, for example 450 or 450.50.';
-        await widget.state.api.put('/api/menu/items/${item['id']}', {
+        await widget.state.api.put('/api/menu/items/$itemId', {
+          'category_id': catId,
+          'sku': sku.text.trim(),
           'name': name.text.trim(),
           'description': desc.text.trim(),
           'base_price_paisa': base,
           'kitchen_station': station,
+          'is_combo': combo,
           'is_sold_out': soldOut,
           'is_active': active,
+          'modifier_ids': selectedModIds.toList(),
         });
         return null;
       },
     );
+    sku.dispose();
+    name.dispose();
+    desc.dispose();
+    price.dispose();
     if (!ok || !mounted) return;
-    setState(() => _notice = '${name.text.trim()} saved. The till shows the new details immediately.');
+    setState(() => _notice = deletedItem ? '${item['name']} deleted.' : '${name.text.trim()} saved.');
     _load(silent: true);
   }
 
-  Future<void> _addPromotion() async {
-    final code = TextEditingController();
-    final name = TextEditingController();
-    final value = TextEditingController();
-    final min = TextEditingController();
-    var type = 'percent';
+  Future<Map<String, dynamic>?> _variantForm(int itemId, {Map<String, dynamic>? existing}) async {
+    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final delta = TextEditingController(text: _priceField(existing?['price_delta_paisa'] ?? 0));
+    var isDef = existing?['is_default'] == true;
+    Map<String, dynamic>? saved;
     final ok = await showViolaForm(
       context,
-      title: 'Add promotion',
+      title: existing == null ? 'Add size or option' : 'Edit ${existing['name']}',
+      confirmLabel: existing == null ? 'Add option' : 'Save option',
+      builder: (_, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: name, decoration: const InputDecoration(labelText: 'Option name (e.g. Large)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: delta,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Extra PKR above base price'),
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: const Text('Preselected by default'),
+            value: isDef,
+            onChanged: (v) {
+              isDef = v == true;
+              refresh();
+            },
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        if (name.text.trim().isEmpty) return 'Enter option name.';
+        final d = delta.text.trim().isEmpty ? 0 : _paisaFrom(delta.text);
+        if (d == null) return 'Check extra PKR amount.';
+        if (existing == null) {
+          final res = await widget.state.api.post('/api/menu/items/$itemId/variants', {
+            'name': name.text.trim(),
+            'price_delta_paisa': d,
+            'is_default': isDef,
+          });
+          saved = res['variant'] as Map<String, dynamic>?;
+        } else {
+          final res = await widget.state.api.put('/api/menu/variants/${existing['id']}', {
+            'name': name.text.trim(),
+            'price_delta_paisa': d,
+            'is_default': isDef,
+          });
+          saved = res['variant'] as Map<String, dynamic>?;
+        }
+        return null;
+      },
+    );
+    name.dispose();
+    delta.dispose();
+    return ok ? saved : null;
+  }
+
+  Future<void> _openModifierForm([Map<String, dynamic>? existing]) async {
+    final grp = TextEditingController(text: existing?['group_name']?.toString() ?? 'Extras');
+    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
+    final price = TextEditingController(text: _priceField(existing?['price_paisa'] ?? 0));
+    final editing = existing != null;
+    final ok = await showViolaForm(
+      context,
+      title: editing ? 'Edit ${existing['name']}' : 'Add extra',
+      confirmLabel: editing ? 'Save extra' : 'Add extra',
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: grp, decoration: const InputDecoration(labelText: 'Group (e.g. Milk, Syrups, Extras)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: name, decoration: const InputDecoration(labelText: 'Extra name (e.g. Oat Milk)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: price,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Price (PKR, 0 if free)'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        if (name.text.trim().isEmpty) return 'Enter the extra name.';
+        final p = price.text.trim().isEmpty ? 0 : _paisaFrom(price.text);
+        if (p == null) return 'Check the price in PKR.';
+        final body = {
+          'group_name': grp.text.trim().isEmpty ? 'Extras' : grp.text.trim(),
+          'name': name.text.trim(),
+          'price_paisa': p,
+        };
+        if (editing) {
+          await widget.state.api.put('/api/menu/modifiers/${existing['id']}', body);
+        } else {
+          await widget.state.api.post('/api/menu/modifiers', body);
+        }
+        return null;
+      },
+    );
+    grp.dispose();
+    name.dispose();
+    price.dispose();
+    if (!ok || !mounted) return;
+    setState(() => _notice = editing ? 'Extra updated.' : 'Extra added.');
+    _load(silent: true);
+  }
+
+  Future<void> _deleteModifier(Map<String, dynamic> mod) async {
+    final ok = await showViolaForm(
+      context,
+      title: 'Delete ${mod['name']}?',
+      confirmLabel: 'Delete extra',
+      builder: (_, __, ___) => Text('Remove "${mod['name']}" from the menu?', style: ViolaType.body14),
+      onSubmit: () async {
+        await widget.state.api.delete('/api/menu/modifiers/${mod['id']}');
+        return null;
+      },
+    );
+    if (!ok || !mounted) return;
+    setState(() => _notice = 'Extra deleted.');
+    _load(silent: true);
+  }
+
+  Future<void> _addPromotion([Map<String, dynamic>? existing]) async {
+    final editing = existing != null;
+    final code = TextEditingController(text: existing?['code']?.toString() ?? '');
+    final name = TextEditingController(text: existing?['name']?.toString() ?? '');
+    var type = existing?['discount_type']?.toString() ?? 'percent';
+    final rawVal = toInt(existing?['discount_value']);
+    final initVal = existing == null
+        ? ''
+        : (type == 'percent' ? (rawVal / 100).toString() : _priceField(rawVal));
+    final value = TextEditingController(text: initVal);
+    final min = TextEditingController(
+      text: toInt(existing?['min_order_paisa']) > 0 ? _priceField(existing!['min_order_paisa']) : '',
+    );
+    var active = existing?['is_active'] != false;
+    final ok = await showViolaForm(
+      context,
+      title: editing ? 'Edit ${existing['code']}' : 'Add promotion',
       subtitle: 'Staff type the code at the till to apply the discount.',
       confirmLabel: 'Save promotion',
       builder: (_, refresh, submit) => Column(
@@ -554,6 +910,16 @@ class _MenuScreenState extends State<MenuScreen> {
             onSubmitted: (_) => submit(),
             decoration: const InputDecoration(labelText: 'Minimum order (PKR, optional)'),
           ),
+          if (editing)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Active'),
+              value: active,
+              onChanged: (v) {
+                active = v;
+                refresh();
+              },
+            ),
         ],
       ),
       onSubmit: () async {
@@ -570,18 +936,44 @@ class _MenuScreenState extends State<MenuScreen> {
         }
         final minPaisa = min.text.trim().isEmpty ? 0 : _paisaFrom(min.text);
         if (minPaisa == null) return 'Check the minimum order amount.';
-        await widget.state.api.post('/api/menu/promotions', {
+        final body = {
           'code': code.text.trim(),
           'name': name.text.trim(),
           'discount_type': type,
           'discount_value': amount,
           'min_order_paisa': minPaisa,
-        });
+          if (editing) 'is_active': active,
+        };
+        if (editing) {
+          await widget.state.api.put('/api/menu/promotions/${existing['id']}', body);
+        } else {
+          await widget.state.api.post('/api/menu/promotions', body);
+        }
+        return null;
+      },
+    );
+    code.dispose();
+    name.dispose();
+    value.dispose();
+    min.dispose();
+    if (!ok || !mounted) return;
+    setState(() => _notice = editing ? 'Promotion updated.' : 'Promotion ${code.text.trim().toUpperCase()} added.');
+    _load(silent: true);
+  }
+
+  Future<void> _deletePromotion(Map<String, dynamic> p) async {
+    final ok = await showViolaForm(
+      context,
+      title: 'Delete ${p['code']}?',
+      confirmLabel: 'Delete promotion',
+      builder: (_, __, ___) => Text('Delete promotion "${p['code']}"?', style: ViolaType.body14),
+      onSubmit: () async {
+        await widget.state.api.delete('/api/menu/promotions/${p['id']}');
         return null;
       },
     );
     if (!ok || !mounted) return;
-    setState(() => _notice = 'Promotion ${code.text.trim().toUpperCase()} added.');
+    setState(() => _notice = 'Promotion deleted.');
     _load(silent: true);
   }
 
@@ -650,6 +1042,7 @@ class _MenuScreenState extends State<MenuScreen> {
                 value: _section,
                 options: [
                   SectionOption('items', 'Items', count: _items.length),
+                  SectionOption('categories', 'Categories', count: _categories.length),
                   SectionOption('combos', 'Combos', count: _combos.length),
                   SectionOption('extras', 'Extras', count: _modifiers.length),
                   SectionOption('promos', 'Promotions', count: _promotions.length),
@@ -664,6 +1057,7 @@ class _MenuScreenState extends State<MenuScreen> {
             const SizedBox(height: ViolaSpace.s16),
             Expanded(
               child: switch (_section) {
+                'categories' => _categoriesView(),
                 'extras' => _extrasView(),
                 'promos' => _promosView(),
                 'combos' => _itemsView(combos: true),
@@ -991,12 +1385,79 @@ class _MenuScreenState extends State<MenuScreen> {
     );
   }
 
+  Widget _categoriesView() {
+    if (_categories.isEmpty) {
+      return EmptyStatePanel(
+        icon: Icons.category_outlined,
+        title: 'No categories yet',
+        message: 'Add a category such as Coffee, Tea, or Bakery.',
+        actionLabel: _canManage ? 'Add category' : null,
+        onAction: _canManage ? _addCategory : null,
+      );
+    }
+    return ListView(
+      children: [
+        for (final c in _categories)
+          Padding(
+            padding: const EdgeInsets.only(bottom: ViolaSpace.s8),
+            child: ViolaPanel(
+              padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(c['name'].toString(), style: ViolaType.body16Bold),
+                        Text(
+                          '${_stationName(c['kitchen_station'])} • Order ${toInt(c['sort_order'])} • '
+                          '${_items.where((i) => toInt(i['category_id']) == toInt(c['id'])).length} items',
+                          style: ViolaType.caption12,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_canManage) ...[
+                    OutlinedButton(onPressed: () => _editCategory(c), child: const Text('Edit')),
+                    const SizedBox(width: ViolaSpace.s8),
+                    IconButton(
+                      tooltip: 'Delete category',
+                      onPressed: () => _deleteCategory(c),
+                      icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _extrasView() {
+    final header = _canManage
+        ? Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: () => _openModifierForm(),
+              icon: const Icon(Icons.add_outlined, size: 20),
+              label: const Text('Add extra'),
+            ),
+          )
+        : null;
     if (_modifiers.isEmpty) {
-      return const EmptyStatePanel(
-        icon: Icons.tune_outlined,
-        title: 'No extras set up',
-        message: 'Extras such as oat milk or an extra shot appear here once they are added to the menu.',
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (header != null) ...[header, const SizedBox(height: ViolaSpace.s16)],
+          const Expanded(
+            child: EmptyStatePanel(
+              icon: Icons.tune_outlined,
+              title: 'No extras set up',
+              message: 'Add extras such as oat milk or an extra espresso shot, then link them to items.',
+            ),
+          ),
+        ],
       );
     }
     final groups = <String, List<Map<String, dynamic>>>{};
@@ -1005,8 +1466,9 @@ class _MenuScreenState extends State<MenuScreen> {
     }
     return ListView(
       children: [
+        if (header != null) ...[header, const SizedBox(height: ViolaSpace.s12)],
         Text(
-          'Extras are shown for reference. Each extra is offered on the items it is linked to.',
+          'Edit any item to link these extras to it.',
           style: ViolaType.body14.copyWith(color: ViolaColors.muted),
         ),
         const SizedBox(height: ViolaSpace.s12),
@@ -1028,6 +1490,19 @@ class _MenuScreenState extends State<MenuScreen> {
                           toInt(g.value[i]['price_paisa']) == 0 ? 'Free' : '+ ${formatPkr(g.value[i]['price_paisa'])}',
                           style: ViolaType.amount14(bold: false),
                         ),
+                        if (_canManage) ...[
+                          const SizedBox(width: ViolaSpace.s8),
+                          IconButton(
+                            tooltip: 'Edit extra',
+                            onPressed: () => _openModifierForm(g.value[i]),
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete extra',
+                            onPressed: () => _deleteModifier(g.value[i]),
+                            icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1054,7 +1529,7 @@ class _MenuScreenState extends State<MenuScreen> {
         ? Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
-              onPressed: _addPromotion,
+              onPressed: () => _addPromotion(),
               icon: const Icon(Icons.add_outlined, size: 20),
               label: const Text('Add promotion'),
             ),
@@ -1089,13 +1564,19 @@ class _MenuScreenState extends State<MenuScreen> {
                 border: Border.all(color: ViolaColors.border),
               ),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(p['code'].toString(), style: ViolaType.body16Bold),
+                        Row(
+                          children: [
+                            Text(p['code'].toString(), style: ViolaType.body16Bold),
+                            const SizedBox(width: ViolaSpace.s8),
+                            if (p['is_active'] == false) StatusPill.fromStatus('inactive'),
+                          ],
+                        ),
                         Text(p['name'].toString(), style: ViolaType.body14),
                         if (toInt(p['min_order_paisa']) > 0)
                           Text('Minimum order ${formatPkr(p['min_order_paisa'])}', style: ViolaType.caption12),
@@ -1104,6 +1585,19 @@ class _MenuScreenState extends State<MenuScreen> {
                   ),
                   const SizedBox(width: ViolaSpace.s8),
                   Text(_discountLabel(p), style: ViolaType.body16Bold.copyWith(color: ViolaColors.primary)),
+                  if (_canManage) ...[
+                    const SizedBox(width: ViolaSpace.s8),
+                    IconButton(
+                      tooltip: 'Edit promotion',
+                      onPressed: () => _addPromotion(p),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: 'Delete promotion',
+                      onPressed: () => _deletePromotion(p),
+                      icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+                    ),
+                  ],
                 ],
               ),
             ),

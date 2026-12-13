@@ -444,7 +444,7 @@ class _KpraScreenState extends State<KpraScreen> {
                       const Expanded(flex: 2, child: Text('Amount', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
                       const Expanded(flex: 2, child: Padding(padding: EdgeInsets.only(left: ViolaSpace.s16), child: Text('Status', style: ViolaType.caption12Semi))),
                       const Expanded(flex: 4, child: Text('Details', style: ViolaType.caption12Semi)),
-                      const SizedBox(width: 96),
+                      const SizedBox(width: 136),
                     ],
                   ),
                 for (var i = 0; i < rows.length; i++)
@@ -560,7 +560,7 @@ class _KpraScreenState extends State<KpraScreen> {
             child: Text(_detailLine(inv), style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
           ),
           SizedBox(
-            width: 96,
+            width: 136,
             child: canRetryRow
                 ? Align(alignment: Alignment.topRight, child: _retryButton('i${inv['id']}', st == 'failed', () => _retryInvoice(inv)))
                 : null,
@@ -644,7 +644,7 @@ class _KpraScreenState extends State<KpraScreen> {
           ),
           Expanded(flex: 4, child: Text(detail, style: ViolaType.body14.copyWith(color: ViolaColors.muted))),
           SizedBox(
-            width: 96,
+            width: 136,
             child: canRetryRow
                 ? Align(alignment: Alignment.topRight, child: _retryButton('c${cn['id']}', st == 'failed', () => _retryCreditNote(cn)))
                 : null,

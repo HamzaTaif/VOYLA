@@ -459,6 +459,105 @@ class _SuppliersViewState extends State<SuppliersView> {
   // Supplier detail (ledger)
   // -------------------------------------------------------------------------
 
+  Future<void> _editSupplier(Map<String, dynamic> supplier) async {
+    final nameCtrl = TextEditingController(text: supplier['name']?.toString() ?? '');
+    final contactCtrl = TextEditingController(text: supplier['contact_person']?.toString() ?? '');
+    final phoneCtrl = TextEditingController(text: supplier['phone']?.toString() ?? '');
+    final emailCtrl = TextEditingController(text: supplier['email']?.toString() ?? '');
+    final addrCtrl = TextEditingController(text: supplier['address']?.toString() ?? '');
+    final ntnCtrl = TextEditingController(text: supplier['ntn']?.toString() ?? '');
+    final termsCtrl = TextEditingController(text: toInt(supplier['payment_terms_days'], 15).toString());
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Edit ${supplier['name']}'),
+        content: SizedBox(
+          width: 440,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Supplier name')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: contactCtrl, decoration: const InputDecoration(labelText: 'Contact person')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(controller: ntnCtrl, decoration: const InputDecoration(labelText: 'NTN')),
+                const SizedBox(height: ViolaSpace.s12),
+                TextField(
+                  controller: termsCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Payment terms (days)'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok == true) {
+      try {
+        if (nameCtrl.text.trim().isEmpty) throw Exception('Supplier name is required.');
+        await state.api.put('/api/suppliers/${supplier['id']}', {
+          'name': nameCtrl.text.trim(),
+          'contact_person': contactCtrl.text.trim(),
+          'phone': phoneCtrl.text.trim(),
+          'email': emailCtrl.text.trim(),
+          'address': addrCtrl.text.trim(),
+          'ntn': ntnCtrl.text.trim(),
+          'payment_terms_days': int.tryParse(termsCtrl.text.trim()) ?? 15,
+        });
+        await store.load();
+        await _loadLedger(toInt(supplier['id']));
+        if (mounted) showToast(context, 'Supplier updated.');
+      } catch (e) {
+        if (mounted) showToast(context, e.toString(), isError: true);
+      }
+    }
+    nameCtrl.dispose();
+    contactCtrl.dispose();
+    phoneCtrl.dispose();
+    emailCtrl.dispose();
+    addrCtrl.dispose();
+    ntnCtrl.dispose();
+    termsCtrl.dispose();
+  }
+
+  Future<void> _deleteSupplier(Map<String, dynamic> supplier) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${supplier['name']}?'),
+        content: const Text('Suppliers without invoices or payments can be deleted.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await state.api.delete('/api/suppliers/${supplier['id']}');
+      if (mounted) {
+        setState(() => _selectedId = null);
+        showToast(context, 'Supplier deleted.');
+      }
+      await store.load();
+    } catch (e) {
+      if (mounted) showToast(context, e.toString(), isError: true);
+    }
+  }
+
   List<Widget> _detail(double width) {
     final id = _selectedId!;
     final supplier = store.supplierById(id);
@@ -497,6 +596,18 @@ class _SuppliersViewState extends State<SuppliersView> {
               icon: const Icon(Icons.add_outlined, size: 18),
               label: const Text('Record invoice'),
             ),
+          if (state.hasPerm(Permissions.suppliersManage)) ...[
+            OutlinedButton.icon(
+              onPressed: () => _editSupplier(supplier),
+              icon: const Icon(Icons.edit_outlined, size: 18),
+              label: const Text('Edit'),
+            ),
+            IconButton(
+              tooltip: 'Delete supplier',
+              onPressed: () => _deleteSupplier(supplier),
+              icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
+            ),
+          ],
         ],
       ),
       const SizedBox(height: ViolaSpace.s16),

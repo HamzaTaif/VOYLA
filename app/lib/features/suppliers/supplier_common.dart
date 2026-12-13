@@ -73,7 +73,7 @@ class SupplierStore extends ChangeNotifier {
       ]);
       suppliers = (res[0]['suppliers'] as List? ?? []).cast<Map<String, dynamic>>();
       invoices = (res[1]['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
-      if (state.hasPerm(Permissions.accountingView)) {
+      if (state.hasPerm(Permissions.accountingView) || state.hasPerm(Permissions.supplierPay)) {
         try {
           final acc = await state.api.get('/api/accounting/accounts');
           accounts = (acc['accounts'] as List? ?? []).cast<Map<String, dynamic>>();

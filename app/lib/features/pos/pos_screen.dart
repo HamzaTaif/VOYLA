@@ -112,6 +112,11 @@ class _PosScreenState extends State<PosScreen> {
         }
         _ticket.orderType = 'dine_in';
         _ticket.tableId = tid;
+        _ticket.tableLabel = _tables
+                .where((x) => toInt(x['id']) == tid)
+                .map((x) => x['table_number'].toString())
+                .firstOrNull ??
+            '$tid';
         _cartTick.value++;
       });
       return;
@@ -361,6 +366,7 @@ class _PosScreenState extends State<PosScreen> {
       kOrderSourceLabels[t.orderSource] ?? prettyCode(t.orderSource),
       if (t.orderType == 'dine_in') (t.tableLabel.isNotEmpty ? 'Table ${t.tableLabel}' : 'No table yet'),
       if (t.customerName.isNotEmpty) t.customerName,
+      if (t.promoCode.isNotEmpty) 'Promo ${t.promoCode}',
       if (t.discountPaisa > 0) 'Discount ${formatPkr(t.discountPaisa)}',
       if (t.redeemLoyaltyPoints > 0) '${t.redeemLoyaltyPoints} points redeemed',
     ];
@@ -394,6 +400,7 @@ class _PosScreenState extends State<PosScreen> {
         'customer_phone': t.customerPhone,
         'delivery_address': t.deliveryAddress,
         'notes': t.notes,
+        if (t.promoCode.isNotEmpty) 'promo_code': t.promoCode,
         'discount_paisa': t.discountPaisa,
         'discount_reason': t.discountReason,
         'items': t.lines.map((l) => l.toOrderItem()).toList(),
@@ -566,7 +573,9 @@ class _PosScreenState extends State<PosScreen> {
       'customer_id': t.customerId,
       'customer_name': t.customerName,
       'customer_phone': t.customerPhone,
+      'delivery_address': t.deliveryAddress,
       'notes': t.notes,
+      if (t.promoCode.isNotEmpty) 'promo_code': t.promoCode,
       'discount_paisa': t.discountPaisa,
       'discount_reason': t.discountReason,
       'created_at': DateTime.now().toUtc().toIso8601String(),

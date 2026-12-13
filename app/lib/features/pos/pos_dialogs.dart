@@ -388,6 +388,7 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
   late final _phone = TextEditingController(text: widget.ticket.customerPhone);
   late final _address = TextEditingController(text: widget.ticket.deliveryAddress);
   late final _notes = TextEditingController(text: widget.ticket.notes);
+  late final _promo = TextEditingController(text: widget.ticket.promoCode);
   late final _discount = TextEditingController(
     text: widget.ticket.discountPaisa > 0 ? pkrInput(widget.ticket.discountPaisa) : '',
   );
@@ -399,7 +400,7 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
 
   @override
   void dispose() {
-    for (final c in [_name, _phone, _address, _notes, _discount, _reason, _points]) {
+    for (final c in [_name, _phone, _address, _notes, _promo, _discount, _reason, _points]) {
       c.dispose();
     }
     super.dispose();
@@ -449,6 +450,7 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
     t.customerPhone = _phone.text.trim();
     t.deliveryAddress = _type == 'delivery' ? _address.text.trim() : '';
     t.notes = _notes.text.trim();
+    t.promoCode = _promo.text.trim().toUpperCase();
     t.discountPaisa = widget.canDiscount ? discount : 0;
     t.discountReason = widget.canDiscount ? _reason.text.trim() : '';
     t.redeemLoyaltyPoints = _customerId == null ? 0 : points;
@@ -554,6 +556,12 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
             controller: _notes,
             maxLines: 2,
             decoration: const InputDecoration(labelText: 'Order notes (optional)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: _promo,
+            textCapitalization: TextCapitalization.characters,
+            decoration: const InputDecoration(labelText: 'Promo code (optional)', hintText: 'WELCOME10'),
           ),
           if (widget.canDiscount) ...[
             const SizedBox(height: ViolaSpace.s16),
@@ -914,6 +922,7 @@ class _RefundDialog extends StatefulWidget {
 
 class _RefundDialogState extends State<_RefundDialog> {
   late String _type = _paid ? 'full' : 'void';
+  String _paymentMethod = 'cash';
   bool _restock = false;
   final _reason = TextEditingController();
   final _pin = TextEditingController();
@@ -923,7 +932,9 @@ class _RefundDialogState extends State<_RefundDialog> {
   bool _busy = false;
 
   bool get _paid => ['completed', 'partially_refunded'].contains(widget.order['status']);
-  bool get _needsApproval => !widget.state.hasPerm(Permissions.managerApprove);
+  bool get _needsApproval =>
+      !widget.state.hasPerm(Permissions.managerApprove) &&
+      !widget.state.hasPerm(_type == 'void' ? Permissions.posVoidOrder : Permissions.posRefund);
 
   @override
   void dispose() {
@@ -960,6 +971,7 @@ class _RefundDialogState extends State<_RefundDialog> {
         'refund_type': _type,
         'reason': _reason.text.trim(),
         'restock_inventory': _restock,
+        'payment_method': _paymentMethod,
         if (amount != null) 'amount_paisa': amount,
         if (_pin.text.trim().isNotEmpty) 'manager_pin': _pin.text.trim(),
         if (_manager.text.trim().isNotEmpty) 'manager_username': _manager.text.trim(),
@@ -1007,9 +1019,21 @@ class _RefundDialogState extends State<_RefundDialog> {
                 OptionChip(label: 'Void bill', selected: _type == 'void', onTap: () => setState(() => _type = 'void')),
               ],
             ),
-            if (_paid && _type != 'void') ...[
+            if (_paid) ...[
               const SizedBox(height: ViolaSpace.s8),
-              Text('A KPRA credit note is created for refunds.', style: ViolaType.caption12),
+              Text('A KPRA credit note is created for refunds and voids on paid bills.', style: ViolaType.caption12),
+              const SizedBox(height: ViolaSpace.s12),
+              DropdownButtonFormField<String>(
+                initialValue: _paymentMethod,
+                decoration: const InputDecoration(labelText: 'Refund method'),
+                items: const [
+                  DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                  DropdownMenuItem(value: 'card', child: Text('Card')),
+                  DropdownMenuItem(value: 'jazzcash', child: Text('JazzCash')),
+                  DropdownMenuItem(value: 'easypaisa', child: Text('EasyPaisa')),
+                ],
+                onChanged: _busy ? null : (v) => setState(() => _paymentMethod = v ?? 'cash'),
+              ),
             ],
             const SizedBox(height: ViolaSpace.s16),
             if (_type == 'partial') ...[

@@ -64,6 +64,7 @@ class DraftTicket {
   String customerPhone = '';
   String deliveryAddress = '';
   String notes = '';
+  String promoCode = '';
   int discountPaisa = 0;
   String discountReason = '';
   int redeemLoyaltyPoints = 0;
@@ -89,6 +90,7 @@ class DraftTicket {
         customerPhone,
         deliveryAddress,
         notes,
+        promoCode,
         discountPaisa,
         discountReason,
         redeemLoyaltyPoints,

@@ -8,6 +8,7 @@ import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../auth/security.dart';
 import '../db/database.dart';
+import '../services/accounting_service.dart';
 import '../services/report_service.dart';
 import 'app_context.dart';
 
@@ -120,9 +121,12 @@ Handler buildApiHandler(AppContext ctx) {
       SET name = COALESCE(@name, name),
           legal_name = COALESCE(@lname, legal_name),
           ntn = COALESCE(@ntn, ntn),
+          strn = COALESCE(@strn, strn),
           phone = COALESCE(@phone, phone),
           email = COALESCE(@email, email),
           default_tax_rate = COALESCE(@trate, default_tax_rate),
+          loyalty_earn_pkr_per_point = COALESCE(@learn, loyalty_earn_pkr_per_point),
+          loyalty_redeem_pkr_per_point = COALESCE(@lredeem, loyalty_redeem_pkr_per_point),
           receipt_header = COALESCE(@rh, receipt_header),
           receipt_footer = COALESCE(@rf, receipt_footer),
           updated_at = NOW()
@@ -133,9 +137,12 @@ Handler buildApiHandler(AppContext ctx) {
         'name': body['name'],
         'lname': body['legal_name'],
         'ntn': body['ntn'],
+        'strn': body['strn'],
         'phone': body['phone'],
         'email': body['email'],
         'trate': body['default_tax_rate'],
+        'learn': body['loyalty_earn_pkr_per_point'],
+        'lredeem': body['loyalty_redeem_pkr_per_point'],
         'rh': body['receipt_header'],
         'rf': body['receipt_footer'],
       },
@@ -261,6 +268,56 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk({'printer': row}, statusCode: 201);
   });
 
+  r.put('/api/printers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.posPrinterManage);
+    final b = await readJsonBody(req);
+    final pid = int.parse(id);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE printers
+      SET name = COALESCE(@name, name),
+          role = COALESCE(@role, role),
+          station = COALESCE(@station, station),
+          paper_width_mm = COALESCE(@width, paper_width_mm),
+          connection_type = COALESCE(@ctype, connection_type),
+          host = COALESCE(@host, host),
+          port = COALESCE(@port, port),
+          device_name = COALESCE(@dev, device_name),
+          is_default = COALESCE(@def, is_default),
+          is_active = COALESCE(@act, is_active)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': pid,
+        'name': b['name'],
+        'role': b['role'],
+        'station': b['station'],
+        'width': b['paper_width_mm'],
+        'ctype': b['connection_type'],
+        'host': b['host'],
+        'port': b['port'],
+        'dev': b['device_name'],
+        'def': b['is_default'],
+        'act': b['is_active'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Printer not found.');
+    return jsonOk({'printer': updated});
+  });
+
+  r.delete('/api/printers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.posPrinterManage);
+    final pid = int.parse(id);
+    await ctx.db.execute('UPDATE registers SET receipt_printer_id = NULL WHERE receipt_printer_id = @id',
+        params: {'id': pid});
+    await ctx.db.execute('DELETE FROM print_jobs WHERE printer_id = @id', params: {'id': pid});
+    final res = await ctx.db.execute('DELETE FROM printers WHERE id = @id', params: {'id': pid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Printer not found.');
+    return jsonOk({'ok': true});
+  });
+
   r.post('/api/printers/<id>/test', (Request req, String id) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.posPrinterManage);
@@ -296,12 +353,57 @@ Handler buildApiHandler(AppContext ctx) {
       'INSERT INTO menu_categories (business_id, name, sort_order, kitchen_station) VALUES (@bid, @name, @so, @ks) RETURNING *',
       params: {
         'bid': user.businessId,
-        'name': b['name'],
+        'name': (b['name'] as String).trim(),
         'so': asInt(b['sort_order']),
         'ks': b['kitchen_station'] ?? 'espresso_bar',
       },
     );
+    ctx.hub.broadcast('menu.updated', {'category_id': row?['id']});
     return jsonOk({'category': row}, statusCode: 201);
+  });
+
+  r.put('/api/menu/categories/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final b = await readJsonBody(req);
+    final cid = int.parse(id);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE menu_categories
+      SET name = COALESCE(@name, name),
+          sort_order = COALESCE(@so, sort_order),
+          kitchen_station = COALESCE(@ks, kitchen_station),
+          is_active = COALESCE(@act, is_active)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': cid,
+        'name': b['name'],
+        'so': b['sort_order'],
+        'ks': b['kitchen_station'],
+        'act': b['is_active'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Category not found.');
+    ctx.hub.broadcast('menu.updated', {'category_id': cid});
+    return jsonOk({'category': updated});
+  });
+
+  r.delete('/api/menu/categories/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final cid = int.parse(id);
+    final hasItems = await ctx.db.queryOne(
+      'SELECT COUNT(*)::INT AS n FROM menu_items WHERE category_id = @id',
+      params: {'id': cid},
+    );
+    if (asInt(hasItems?['n']) > 0) {
+      throw const ApiException(400, 'Move or delete items in this category before deleting it.');
+    }
+    final res = await ctx.db.execute('DELETE FROM menu_categories WHERE id = @id', params: {'id': cid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Category not found.');
+    ctx.hub.broadcast('menu.updated', {'deleted_category_id': cid});
+    return jsonOk({'ok': true});
   });
 
   r.post('/api/menu/items', (Request req) async {
@@ -367,10 +469,13 @@ Handler buildApiHandler(AppContext ctx) {
     final updated = await ctx.db.queryOne(
       '''
       UPDATE menu_items
-      SET name = COALESCE(@name, name),
+      SET category_id = COALESCE(@cid, category_id),
+          sku = COALESCE(@sku, sku),
+          name = COALESCE(@name, name),
           description = COALESCE(@desc, description),
           base_price_paisa = COALESCE(@price, base_price_paisa),
           kitchen_station = COALESCE(@ks, kitchen_station),
+          is_combo = COALESCE(@combo, is_combo),
           is_sold_out = COALESCE(@so, is_sold_out),
           is_active = COALESCE(@act, is_active),
           updated_at = NOW()
@@ -378,14 +483,26 @@ Handler buildApiHandler(AppContext ctx) {
       ''',
       params: {
         'id': itemId,
+        'cid': b['category_id'],
+        'sku': b['sku'] == null ? null : b['sku'].toString().trim().toUpperCase(),
         'name': b['name'],
         'desc': b['description'],
         'price': b['base_price_paisa'],
         'ks': b['kitchen_station'],
+        'combo': b['is_combo'],
         'so': b['is_sold_out'],
         'act': b['is_active'],
       },
     );
+    if (b['modifier_ids'] is List) {
+      await ctx.db.execute('DELETE FROM menu_item_modifiers WHERE menu_item_id = @id', params: {'id': itemId});
+      for (final mid in (b['modifier_ids'] as List)) {
+        await ctx.db.execute(
+          'INSERT INTO menu_item_modifiers (menu_item_id, modifier_id) VALUES (@iid, @mid) ON CONFLICT DO NOTHING',
+          params: {'iid': itemId, 'mid': asInt(mid)},
+        );
+      }
+    }
     await ctx.security.logAudit(
       db: ctx.db,
       branchId: user.branchId,
@@ -398,6 +515,157 @@ Handler buildApiHandler(AppContext ctx) {
     );
     ctx.hub.broadcast('menu.updated', {'item_id': itemId});
     return jsonOk({'item': updated});
+  });
+
+  r.delete('/api/menu/items/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final itemId = int.parse(id);
+    final used = await ctx.db.queryOne(
+      'SELECT COUNT(*)::INT AS n FROM order_items WHERE menu_item_id = @id',
+      params: {'id': itemId},
+    );
+    if (asInt(used?['n']) > 0) {
+      throw const ApiException(
+        400,
+        'This item already appears on past bills and cannot be deleted. Turn off "Shown on the till" instead.',
+      );
+    }
+    await ctx.db.execute('DELETE FROM recipes WHERE menu_item_id = @id', params: {'id': itemId});
+    await ctx.db.execute('DELETE FROM combo_components WHERE combo_item_id = @id OR component_item_id = @id',
+        params: {'id': itemId});
+    final res = await ctx.db.execute('DELETE FROM menu_items WHERE id = @id', params: {'id': itemId});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Menu item not found.');
+    ctx.hub.broadcast('menu.updated', {'deleted_item_id': itemId});
+    return jsonOk({'ok': true});
+  });
+
+  r.post('/api/menu/items/<id>/variants', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final itemId = int.parse(id);
+    final b = await readJsonBody(req);
+    final isDef = b['is_default'] == true;
+    if (isDef) {
+      await ctx.db.execute('UPDATE menu_variants SET is_default = FALSE WHERE menu_item_id = @id',
+          params: {'id': itemId});
+    }
+    final row = await ctx.db.queryOne(
+      'INSERT INTO menu_variants (menu_item_id, name, price_delta_paisa, is_default) VALUES (@mid, @name, @pd, @def) RETURNING *',
+      params: {
+        'mid': itemId,
+        'name': (b['name'] as String).trim(),
+        'pd': asInt(b['price_delta_paisa']),
+        'def': isDef,
+      },
+    );
+    ctx.hub.broadcast('menu.updated', {'item_id': itemId});
+    return jsonOk({'variant': row}, statusCode: 201);
+  });
+
+  r.put('/api/menu/variants/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final vid = int.parse(id);
+    final b = await readJsonBody(req);
+    final existing = await ctx.db.queryOne('SELECT * FROM menu_variants WHERE id = @id', params: {'id': vid});
+    if (existing == null) throw const ApiException(404, 'Variant not found.');
+    if (b['is_default'] == true) {
+      await ctx.db.execute('UPDATE menu_variants SET is_default = FALSE WHERE menu_item_id = @mid',
+          params: {'mid': existing['menu_item_id']});
+    }
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE menu_variants
+      SET name = COALESCE(@name, name),
+          price_delta_paisa = COALESCE(@pd, price_delta_paisa),
+          is_default = COALESCE(@def, is_default),
+          is_sold_out = COALESCE(@so, is_sold_out)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': vid,
+        'name': b['name'],
+        'pd': b['price_delta_paisa'],
+        'def': b['is_default'],
+        'so': b['is_sold_out'],
+      },
+    );
+    ctx.hub.broadcast('menu.updated', {'item_id': existing['menu_item_id']});
+    return jsonOk({'variant': updated});
+  });
+
+  r.delete('/api/menu/variants/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final vid = int.parse(id);
+    final used = await ctx.db.queryOne('SELECT COUNT(*)::INT AS n FROM order_items WHERE variant_id = @id',
+        params: {'id': vid});
+    if (asInt(used?['n']) > 0) {
+      throw const ApiException(400, 'This option is used on past bills and cannot be deleted.');
+    }
+    await ctx.db.execute('DELETE FROM recipes WHERE variant_id = @id', params: {'id': vid});
+    final res = await ctx.db.execute('DELETE FROM menu_variants WHERE id = @id', params: {'id': vid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Variant not found.');
+    ctx.hub.broadcast('menu.updated', {'deleted_variant_id': vid});
+    return jsonOk({'ok': true});
+  });
+
+  r.post('/api/menu/modifiers', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final b = await readJsonBody(req);
+    final row = await ctx.db.queryOne(
+      '''
+      INSERT INTO menu_modifiers (business_id, group_name, name, price_paisa)
+      VALUES (@bid, @grp, @name, @price) RETURNING *
+      ''',
+      params: {
+        'bid': user.businessId,
+        'grp': (b['group_name'] as String? ?? 'Extras').trim(),
+        'name': (b['name'] as String).trim(),
+        'price': asInt(b['price_paisa']),
+      },
+    );
+    ctx.hub.broadcast('menu.updated', {'modifier_id': row?['id']});
+    return jsonOk({'modifier': row}, statusCode: 201);
+  });
+
+  r.put('/api/menu/modifiers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final mid = int.parse(id);
+    final b = await readJsonBody(req);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE menu_modifiers
+      SET group_name = COALESCE(@grp, group_name),
+          name = COALESCE(@name, name),
+          price_paisa = COALESCE(@price, price_paisa),
+          is_active = COALESCE(@act, is_active)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': mid,
+        'grp': b['group_name'],
+        'name': b['name'],
+        'price': b['price_paisa'],
+        'act': b['is_active'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Extra not found.');
+    ctx.hub.broadcast('menu.updated', {'modifier_id': mid});
+    return jsonOk({'modifier': updated});
+  });
+
+  r.delete('/api/menu/modifiers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final mid = int.parse(id);
+    final res = await ctx.db.execute('DELETE FROM menu_modifiers WHERE id = @id', params: {'id': mid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Extra not found.');
+    ctx.hub.broadcast('menu.updated', {'deleted_modifier_id': mid});
+    return jsonOk({'ok': true});
   });
 
   r.patch('/api/menu/items/<id>/sold-out', (Request req, String id) async {
@@ -433,6 +701,47 @@ Handler buildApiHandler(AppContext ctx) {
       },
     );
     return jsonOk({'promotion': promo}, statusCode: 201);
+  });
+
+  r.put('/api/menu/promotions/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final pid = int.parse(id);
+    final b = await readJsonBody(req);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE promotions
+      SET code = COALESCE(@code, code),
+          name = COALESCE(@name, name),
+          discount_type = COALESCE(@dtype, discount_type),
+          discount_value = COALESCE(@dval, discount_value),
+          min_order_paisa = COALESCE(@min, min_order_paisa),
+          is_active = COALESCE(@act, is_active)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': pid,
+        'code': b['code'] == null ? null : b['code'].toString().trim().toUpperCase(),
+        'name': b['name'],
+        'dtype': b['discount_type'],
+        'dval': b['discount_value'],
+        'min': b['min_order_paisa'],
+        'act': b['is_active'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Promotion not found.');
+    ctx.hub.broadcast('menu.updated', {'promotion_id': pid});
+    return jsonOk({'promotion': updated});
+  });
+
+  r.delete('/api/menu/promotions/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.menuManage);
+    final pid = int.parse(id);
+    final res = await ctx.db.execute('DELETE FROM promotions WHERE id = @id', params: {'id': pid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Promotion not found.');
+    ctx.hub.broadcast('menu.updated', {'deleted_promotion_id': pid});
+    return jsonOk({'ok': true});
   });
 
   // ==================== ORDERS, POS & SHIFTS ====================
@@ -1061,10 +1370,103 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk({'ingredient': row}, statusCode: 201);
   });
 
+  r.put('/api/ingredients/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.inventoryAdjust);
+    final iid = int.parse(id);
+    final b = await readJsonBody(req);
+    final existing = await ctx.db.queryOne('SELECT * FROM ingredients WHERE id = @id', params: {'id': iid});
+    if (existing == null) throw const ApiException(404, 'Ingredient not found.');
+    final displayUnit = b['display_unit'] != null
+        ? UnitConverter.parse(b['display_unit'].toString()).canonicalCode
+        : existing['display_unit'] as String;
+    final baseUnit = existing['base_unit'] as String;
+    final reorderBase = b.containsKey('reorder_level')
+        ? UnitConverter.convert(asDouble(b['reorder_level']), displayUnit, baseUnit)
+        : asDouble(existing['reorder_level_base']);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE ingredients
+      SET sku = COALESCE(@sku, sku),
+          name = COALESCE(@name, name),
+          display_unit = @du,
+          reorder_level_base = @rl,
+          avg_cost_per_base_paisa = COALESCE(@cost, avg_cost_per_base_paisa)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': iid,
+        'sku': b['sku'] == null ? null : b['sku'].toString().trim().toUpperCase(),
+        'name': b['name'] == null ? null : b['name'].toString().trim(),
+        'du': displayUnit,
+        'rl': reorderBase,
+        'cost': b['avg_cost_per_base_paisa'],
+      },
+    );
+    return jsonOk({'ingredient': updated});
+  });
+
+  r.delete('/api/ingredients/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.inventoryAdjust);
+    final iid = int.parse(id);
+    final refs = await ctx.db.queryOne(
+      '''
+      SELECT
+        (SELECT COUNT(*)::INT FROM recipe_ingredients WHERE ingredient_id = @id) +
+        (SELECT COUNT(*)::INT FROM stock_movements WHERE ingredient_id = @id) +
+        (SELECT COUNT(*)::INT FROM supplier_invoice_lines WHERE ingredient_id = @id) AS cnt
+      ''',
+      params: {'id': iid},
+    );
+    if (asInt(refs?['cnt']) > 0) {
+      throw const ApiException(400, 'This ingredient is used in recipes, stock history, or invoices and cannot be deleted.');
+    }
+    await ctx.db.execute('DELETE FROM stock_balances WHERE ingredient_id = @id', params: {'id': iid});
+    final res = await ctx.db.execute('DELETE FROM ingredients WHERE id = @id', params: {'id': iid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Ingredient not found.');
+    return jsonOk({'ok': true});
+  });
+
   r.get('/api/storage-locations', (Request req) async {
     authenticate(req, ctx.security);
     final rows = await ctx.db.queryMaps('SELECT * FROM storage_locations ORDER BY branch_id, id');
     return jsonOk({'storage_locations': rows});
+  });
+
+  r.post('/api/storage-locations', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.inventoryAdjust);
+    final b = await readJsonBody(req);
+    final bid = asInt(b['branch_id'], user.branchId ?? 1);
+    final code = (b['code'] ?? '').toString().trim().toUpperCase();
+    final name = (b['name'] ?? '').toString().trim();
+    if (code.isEmpty || name.isEmpty) throw const ApiException(400, 'Code and name are required.');
+    final row = await ctx.db.queryOne(
+      '''
+      INSERT INTO storage_locations (branch_id, code, name, is_default)
+      VALUES (@bid, @code, @name, @def) RETURNING *
+      ''',
+      params: {'bid': bid, 'code': code, 'name': name, 'def': b['is_default'] == true},
+    );
+    return jsonOk({'storage_location': row}, statusCode: 201);
+  });
+
+  r.delete('/api/storage-locations/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.inventoryAdjust);
+    final slid = int.parse(id);
+    final refs = await ctx.db.queryOne(
+      'SELECT COUNT(*)::INT AS cnt FROM stock_movements WHERE storage_location_id = @id',
+      params: {'id': slid},
+    );
+    if (asInt(refs?['cnt']) > 0) {
+      throw const ApiException(400, 'This storage location has stock history and cannot be deleted.');
+    }
+    await ctx.db.execute('DELETE FROM stock_balances WHERE storage_location_id = @id', params: {'id': slid});
+    final res = await ctx.db.execute('DELETE FROM storage_locations WHERE id = @id', params: {'id': slid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Storage location not found.');
+    return jsonOk({'ok': true});
   });
 
   r.get('/api/stock-movements', (Request req) async {
@@ -1166,6 +1568,15 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk({'recipe': saved}, statusCode: 201);
   });
 
+  r.delete('/api/recipes/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.recipeManage);
+    final rid = int.parse(id);
+    final res = await ctx.db.execute('DELETE FROM recipes WHERE id = @id', params: {'id': rid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Recipe not found.');
+    return jsonOk({'ok': true});
+  });
+
   // Excel Templates & Imports
   r.get('/api/templates/<type>', (Request req, String type) async {
     final bytes = ctx.excel.generateTemplate(type);
@@ -1227,6 +1638,61 @@ Handler buildApiHandler(AppContext ctx) {
       actor: user,
     );
     return jsonOk({'supplier': s}, statusCode: 201);
+  });
+
+  r.put('/api/suppliers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.suppliersManage);
+    final sid = int.parse(id);
+    final b = await readJsonBody(req);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE suppliers
+      SET name = COALESCE(@name, name),
+          contact_person = COALESCE(@cp, contact_person),
+          phone = COALESCE(@phone, phone),
+          email = COALESCE(@email, email),
+          address = COALESCE(@addr, address),
+          ntn = COALESCE(@ntn, ntn),
+          payment_terms_days = COALESCE(@terms, payment_terms_days),
+          is_active = COALESCE(@act, is_active)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': sid,
+        'name': b['name'],
+        'cp': b['contact_person'],
+        'phone': b['phone'],
+        'email': b['email'],
+        'addr': b['address'],
+        'ntn': b['ntn'],
+        'terms': b['payment_terms_days'],
+        'act': b['is_active'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Supplier not found.');
+    return jsonOk({'supplier': updated});
+  });
+
+  r.delete('/api/suppliers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.suppliersManage);
+    final sid = int.parse(id);
+    final refs = await ctx.db.queryOne(
+      '''
+      SELECT
+        (SELECT COUNT(*)::INT FROM supplier_invoices WHERE supplier_id = @id) +
+        (SELECT COUNT(*)::INT FROM supplier_payments WHERE supplier_id = @id) +
+        (SELECT COUNT(*)::INT FROM purchase_orders WHERE supplier_id = @id) AS cnt
+      ''',
+      params: {'id': sid},
+    );
+    if (asInt(refs?['cnt']) > 0) {
+      throw const ApiException(400, 'This supplier has invoices, payments, or POs and cannot be deleted.');
+    }
+    final res = await ctx.db.execute('DELETE FROM suppliers WHERE id = @id', params: {'id': sid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Supplier not found.');
+    return jsonOk({'ok': true});
   });
 
   r.get('/api/suppliers/<id>/ledger', (Request req, String id) async {
@@ -1387,7 +1853,11 @@ Handler buildApiHandler(AppContext ctx) {
   // ==================== ACCOUNTING ====================
   r.get('/api/accounting/accounts', (Request req) async {
     final user = authenticate(req, ctx.security);
-    ctx.security.requirePermission(user, Permissions.accountingView);
+    if (!user.has(Permissions.accountingView) &&
+        !user.has(Permissions.supplierPay) &&
+        !user.has(Permissions.accountingPost)) {
+      throw const ApiException(403, 'Accounting or supplier payment permission required.');
+    }
     return jsonOk({'accounts': await ctx.accounting.listAccounts()});
   });
 
@@ -1408,6 +1878,36 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk({
       'journals': entries.map((e) => {...e, 'lines': byEntry[asInt(e['id'])] ?? []}).toList(),
     });
+  });
+
+  r.post('/api/accounting/journals', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.accountingPost);
+    final b = await readJsonBody(req);
+    final rawLines = (b['lines'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    if (rawLines.length < 2) {
+      throw const ApiException(400, 'A manual journal entry requires at least two lines.');
+    }
+    final lines = rawLines
+        .map((l) => JournalLineInput(
+              accountCode: l['account_code'].toString(),
+              debitPaisa: asInt(l['debit_paisa']),
+              creditPaisa: asInt(l['credit_paisa']),
+              description: l['description']?.toString() ?? '',
+            ))
+        .toList();
+    final entry = await ctx.accounting.postJournal(
+      branchId: asInt(b['branch_id'], user.branchId ?? 1),
+      voucherType: 'manual',
+      voucherPrefix: 'JV',
+      entryDate: b['entry_date'] as String? ?? PktTime.formatDate(DateTime.now()),
+      description: b['description'] as String? ?? 'Manual journal entry',
+      referenceType: 'manual',
+      referenceId: '',
+      lines: lines,
+      createdByUserId: user.id,
+    );
+    return jsonOk({'journal': entry}, statusCode: 201);
   });
 
   r.post('/api/accounting/journals/<id>/reverse', (Request req, String id) async {
@@ -1448,6 +1948,27 @@ Handler buildApiHandler(AppContext ctx) {
       actor: user,
     );
     return jsonOk({'expense': exp}, statusCode: 201);
+  });
+
+  r.delete('/api/accounting/expenses/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.accountingReverse);
+    final eid = int.parse(id);
+    final exp = await ctx.db.queryOne('SELECT * FROM expenses WHERE id = @id', params: {'id': eid});
+    if (exp == null) throw const ApiException(404, 'Expense not found.');
+    final jeId = exp['journal_entry_id'] == null ? null : asInt(exp['journal_entry_id']);
+    if (jeId != null) {
+      final je = await ctx.db.queryOne('SELECT status FROM journal_entries WHERE id = @id', params: {'id': jeId});
+      if (je != null && je['status'] != 'reversed') {
+        await ctx.accounting.reverseJournalEntry(
+          entryId: jeId,
+          reason: 'Deleted expense ${exp['voucher_number']}',
+          actor: user,
+        );
+      }
+    }
+    await ctx.db.execute('DELETE FROM expenses WHERE id = @id', params: {'id': eid});
+    return jsonOk({'ok': true});
   });
 
   r.get('/api/accounting/cashbook', (Request req) async {
@@ -1522,6 +2043,68 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk({'staff': row}, statusCode: 201);
   });
 
+  r.put('/api/staff/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.staffManage);
+    final uid = int.parse(id);
+    final b = await readJsonBody(req);
+    final existing = await ctx.db.queryOne('SELECT * FROM users WHERE id = @id', params: {'id': uid});
+    if (existing == null) throw const ApiException(404, 'Staff member not found.');
+
+    final newPw = (b['password'] as String?)?.trim() ?? '';
+    final newPin = (b['approval_pin'] as String?)?.trim() ?? '';
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE users
+      SET full_name = COALESCE(@fn, full_name),
+          email = COALESCE(@email, email),
+          phone = COALESCE(@phone, phone),
+          branch_id = COALESCE(@brid, branch_id),
+          hourly_rate_paisa = COALESCE(@hr, hourly_rate_paisa),
+          is_active = COALESCE(@act, is_active),
+          password_hash = CASE WHEN @pw_set THEN @ph ELSE password_hash END,
+          approval_pin_hash = CASE WHEN @pin_set THEN @pinh ELSE approval_pin_hash END,
+          updated_at = NOW()
+      WHERE id = @id
+      RETURNING id, business_id, branch_id, username, email, full_name, phone, role, hourly_rate_paisa, is_active
+      ''',
+      params: {
+        'id': uid,
+        'fn': b['full_name'] == null ? null : b['full_name'].toString().trim(),
+        'email': b['email'] == null ? null : b['email'].toString().trim().toLowerCase(),
+        'phone': b['phone'],
+        'brid': b['branch_id'],
+        'hr': b['hourly_rate_paisa'],
+        'act': b['is_active'],
+        'pw_set': newPw.isNotEmpty,
+        'ph': newPw.isNotEmpty ? ctx.security.hashSecret(newPw) : '',
+        'pin_set': newPin.isNotEmpty,
+        'pinh': newPin.isNotEmpty ? ctx.security.hashSecret(newPin) : '',
+      },
+    );
+    return jsonOk({'staff': updated});
+  });
+
+  r.delete('/api/staff/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.staffManage);
+    final uid = int.parse(id);
+    if (uid == user.id) {
+      throw const ApiException(400, 'You cannot deactivate or delete your own account.');
+    }
+    final target = await ctx.db.queryOne('SELECT role FROM users WHERE id = @id', params: {'id': uid});
+    if (target == null) throw const ApiException(404, 'Staff member not found.');
+    if (target['role'] == 'owner') {
+      final owners = await ctx.db.queryOne("SELECT COUNT(*)::INT AS n FROM users WHERE role = 'owner' AND is_active = TRUE");
+      if (asInt(owners?['n']) <= 1) {
+        throw const ApiException(400, 'At least one active Owner account must remain.');
+      }
+    }
+    await ctx.db.execute('UPDATE users SET is_active = FALSE, updated_at = NOW() WHERE id = @id',
+        params: {'id': uid});
+    return jsonOk({'ok': true});
+  });
+
   // ---- Access (Owner only): who can sign in, and what each Manager may do ----
   Map<String, dynamic> accessRow(Map<String, dynamic> u) {
     final role = StaffRole.fromCode(u['role'] as String);
@@ -1572,7 +2155,11 @@ Handler buildApiHandler(AppContext ctx) {
         resetToDefault = true;
       } else {
         final allowed = Permissions.managerAssignableKeys;
-        final asked = (b['permissions'] as List<dynamic>).map((e) => e.toString()).toList();
+        final asked = (b['permissions'] as List<dynamic>)
+            .map((e) => e.toString())
+            .where((k) => !Permissions.alwaysOn.contains(k))
+            .toSet()
+            .toList();
         final unknown = asked.where((k) => !allowed.contains(k)).toList();
         if (unknown.isNotEmpty) {
           throw ApiException(400, 'Unknown or Owner-only permission: ${unknown.join(', ')}');
@@ -1700,7 +2287,11 @@ Handler buildApiHandler(AppContext ctx) {
       ''',
       params: canViewAll ? null : {'uid': user.id},
     );
-    return jsonOk({'records': rows, 'summary': summary});
+    final myOpenShiftFuture = ctx.db.queryOne(
+      "SELECT * FROM staff_attendance WHERE user_id = @uid AND status = 'clocked_in' ORDER BY id DESC LIMIT 1",
+      params: {'uid': user.id},
+    );
+    return jsonOk({'records': rows, 'summary': summary, 'my_open_shift': await myOpenShiftFuture});
   });
 
   r.get('/api/customers', (Request req) async {
@@ -1750,6 +2341,84 @@ Handler buildApiHandler(AppContext ctx) {
       params: {'cid': cid},
     );
     return jsonOk({'customer': cust, 'orders': orders, 'loyalty_transactions': loyaltyTx});
+  });
+
+  r.put('/api/customers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.customersManage);
+    final cid = int.parse(id);
+    final b = await readJsonBody(req);
+    final updated = await ctx.db.queryOne(
+      '''
+      UPDATE customers
+      SET full_name = COALESCE(@fn, full_name),
+          phone = COALESCE(@phone, phone),
+          email = COALESCE(@email, email),
+          notes = COALESCE(@notes, notes)
+      WHERE id = @id RETURNING *
+      ''',
+      params: {
+        'id': cid,
+        'fn': b['full_name'] == null ? null : b['full_name'].toString().trim(),
+        'phone': b['phone'] == null ? null : b['phone'].toString().trim(),
+        'email': b['email'],
+        'notes': b['notes'],
+      },
+    );
+    if (updated == null) throw const ApiException(404, 'Customer not found.');
+    return jsonOk({'customer': updated});
+  });
+
+  r.delete('/api/customers/<id>', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.customersManage);
+    final cid = int.parse(id);
+    await ctx.db.execute('UPDATE orders SET customer_id = NULL WHERE customer_id = @id', params: {'id': cid});
+    await ctx.db.execute('DELETE FROM loyalty_transactions WHERE customer_id = @id', params: {'id': cid});
+    final res = await ctx.db.execute('DELETE FROM customers WHERE id = @id', params: {'id': cid});
+    if (res.affectedRows == 0) throw const ApiException(404, 'Customer not found.');
+    return jsonOk({'ok': true});
+  });
+
+  r.post('/api/customers/<id>/loyalty', (Request req, String id) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.loyaltyManage);
+    final cid = int.parse(id);
+    final b = await readJsonBody(req);
+    final delta = asInt(b['points_delta']);
+    final reason = (b['reason'] ?? 'Manual adjustment').toString().trim();
+    if (delta == 0) throw const ApiException(400, 'Points change cannot be zero.');
+    final updated = await ctx.db.runTx((tx) async {
+      final cust = await ctx.db.queryOne('SELECT * FROM customers WHERE id = @id FOR UPDATE',
+          params: {'id': cid}, session: tx);
+      if (cust == null) throw const ApiException(404, 'Customer not found.');
+      final currentPts = asInt(cust['loyalty_points']);
+      final nextPts = currentPts + delta;
+      if (nextPts < 0) {
+        throw ApiException(400, 'Customer only has $currentPts points.');
+      }
+      final row = await ctx.db.queryOne(
+        'UPDATE customers SET loyalty_points = @pts WHERE id = @id RETURNING *',
+        params: {'id': cid, 'pts': nextPts},
+        session: tx,
+      );
+      await ctx.db.execute(
+        '''
+        INSERT INTO loyalty_transactions (customer_id, transaction_type, points_delta, balance_after, description, actor_user_id)
+        VALUES (@cid, 'adjust', @delta, @bal, @desc, @uid)
+        ''',
+        params: {
+          'cid': cid,
+          'delta': delta,
+          'bal': nextPts,
+          'desc': reason.isEmpty ? 'Manual adjustment' : reason,
+          'uid': user.id,
+        },
+        session: tx,
+      );
+      return row;
+    });
+    return jsonOk({'customer': updated});
   });
 
   r.get('/api/reports/loyalty', (Request req) async {
@@ -1883,6 +2552,7 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk(await ctx.reports.getFoodCostAndWasteReport(
       fromDate: q['from_date'],
       toDate: q['to_date'],
+      branchId: q['branch_id'] == null ? null : int.parse(q['branch_id']!),
     ));
   });
 
@@ -1922,7 +2592,7 @@ Handler buildApiHandler(AppContext ctx) {
   r.post('/api/kpra/retry-all', (Request req) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.kpraRetry);
-    return jsonOk(await ctx.kpra.processPendingRetries());
+    return jsonOk(await ctx.kpra.processPendingRetries(includeFailed: true, ignoreBackoff: true));
   });
 
   // Global error handling & CORS middleware

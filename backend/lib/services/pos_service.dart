@@ -1153,6 +1153,7 @@ class PosService {
             customerId: payload['customer_id'] == null ? null : asInt(payload['customer_id']),
             customerName: payload['customer_name'] as String? ?? '',
             customerPhone: payload['customer_phone'] as String? ?? '',
+            deliveryAddress: payload['delivery_address'] as String? ?? '',
             notes: payload['notes'] as String? ?? '',
             items: (payload['items'] as List<dynamic>).cast<Map<String, dynamic>>(),
             promoCode: payload['promo_code'] as String?,

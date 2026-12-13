@@ -534,12 +534,18 @@ class KpraService {
     }
   }
 
-  Future<Map<String, int>> processPendingRetries() async {
+  Future<Map<String, int>> processPendingRetries({
+    bool includeFailed = false,
+    bool ignoreBackoff = false,
+  }) async {
     var invoicesProcessed = 0;
     var creditNotesProcessed = 0;
 
+    final statusClause = includeFailed ? "status IN ('pending', 'failed')" : "status = 'pending'";
+    final dueClause = ignoreBackoff ? '' : ' AND next_retry_at <= NOW()';
+
     final dueInvoices = await db.queryMaps(
-      "SELECT id FROM kpra_invoices WHERE status = 'pending' AND next_retry_at <= NOW() ORDER BY id ASC LIMIT 25",
+      'SELECT id FROM kpra_invoices WHERE $statusClause$dueClause ORDER BY id ASC LIMIT 50',
     );
     for (final inv in dueInvoices) {
       await submitInvoice(asInt(inv['id']));
@@ -547,7 +553,7 @@ class KpraService {
     }
 
     final dueNotes = await db.queryMaps(
-      "SELECT id FROM kpra_credit_notes WHERE status = 'pending' AND next_retry_at <= NOW() ORDER BY id ASC LIMIT 25",
+      'SELECT id FROM kpra_credit_notes WHERE $statusClause$dueClause ORDER BY id ASC LIMIT 50',
     );
     for (final cn in dueNotes) {
       await submitCreditNote(asInt(cn['id']));

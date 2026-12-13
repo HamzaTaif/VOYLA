@@ -659,15 +659,17 @@ class _InvoicesViewState extends State<InvoicesView> {
                                           OutlinedButton(
                                               onPressed: () => _pay(i),
                                               child:
-                                                  const Text('Record payment'))
-                                        else if (_canReceive(i))
+                                                  const Text('Record payment')),
+                                        if (_canPay(i) && _canReceive(i))
+                                          const SizedBox(width: ViolaSpace.s8),
+                                        if (_canReceive(i))
                                           OutlinedButton(
                                             onPressed: _busyReceiveId == id
                                                 ? null
                                                 : () => _receive(i),
                                             child: const Text('Receive stock'),
-                                          )
-                                        else
+                                          ),
+                                        if (!_canPay(i) && !_canReceive(i))
                                           Text('View voucher',
                                               style: ViolaType.caption12Semi
                                                   .copyWith(

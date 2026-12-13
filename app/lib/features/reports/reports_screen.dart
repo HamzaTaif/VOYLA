@@ -61,6 +61,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   void initState() {
     super.initState();
+    s.addListener(_onStateChanged);
     s.navRequest.addListener(_onNav);
     _onNav();
     if (_visible.isNotEmpty && !_visible.any((r) => r.id == _section)) _section = _visible.first.id;
@@ -69,8 +70,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   @override
   void dispose() {
+    s.removeListener(_onStateChanged);
     s.navRequest.removeListener(_onNav);
     super.dispose();
+  }
+
+  void _onStateChanged() {
+    if (mounted) setState(() {});
   }
 
   void _onNav() {
@@ -88,25 +94,26 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   Future<void> _load({bool force = true}) async {
-    final key = '$_section|${_range.query}';
+    final key = '$_section|${_range.query}|${s.activeBranchId}';
     if (!force && key == _loadedKey) return;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
+      final q = '${_range.query}&branch_id=${s.activeBranchId}';
       switch (_section) {
         case 'hourly':
-          _hourly = await s.api.get('/api/reports/hourly?${_range.query}');
+          _hourly = await s.api.get('/api/reports/hourly?$q');
           final dates = _hourlyDates();
           if (_selDate == null || !dates.contains(_selDate)) {
             _selDate = dates.isEmpty ? null : dates.last;
             _selHour = null;
           }
         case 'cost':
-          _cost = await s.api.get('/api/reports/food-cost?${_range.query}');
+          _cost = await s.api.get('/api/reports/food-cost?$q');
         default:
-          _sales = await s.api.get('/api/reports/sales?${_range.query}');
+          _sales = await s.api.get('/api/reports/sales?$q');
       }
       _loadedKey = key;
     } catch (e) {
@@ -134,7 +141,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
   Future<void> _exportHourly() async {
     setState(() => _exporting = true);
     try {
-      final bytes = await s.api.getBytes('/api/reports/hourly/export.xlsx?${_range.query}');
+      final bytes = await s.api.getBytes('/api/reports/hourly/export.xlsx?${_range.query}&branch_id=${s.activeBranchId}');
       final msg = await saveBytesAs('hourly-sales_${_range.from}_to_${_range.to}.xlsx', bytes);
       if (mounted && msg != null) showToast(context, msg);
     } catch (e) {

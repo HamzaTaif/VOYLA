@@ -561,7 +561,11 @@ class ReportService {
   }
 
   /// Food cost, waste, and purchasing summary report.
-  Future<Map<String, dynamic>> getFoodCostAndWasteReport({String? fromDate, String? toDate}) async {
+  Future<Map<String, dynamic>> getFoodCostAndWasteReport({
+    String? fromDate,
+    String? toDate,
+    int? branchId,
+  }) async {
     final wherePlain = <String>[];
     final whereSm = <String>["sm.movement_type IN ('waste', 'refund_waste')"];
     final params = <String, dynamic>{};
@@ -575,13 +579,18 @@ class ReportService {
       whereSm.add("(sm.created_at AT TIME ZONE 'Asia/Karachi')::DATE <= CAST(@to AS DATE)");
       params['to'] = toDate;
     }
+    if (branchId != null) {
+      wherePlain.add('branch_id = @bid');
+      whereSm.add('sm.branch_id = @bid');
+      params['bid'] = branchId;
+    }
     final cogsWhere = [...wherePlain, "movement_type = 'sale_deduction'"].join(' AND ');
 
-    final cogsRow = await db.queryOne(
+    final cogsFuture = db.queryOne(
       'SELECT COALESCE(SUM(total_cost_paisa), 0)::BIGINT AS cogs_paisa FROM stock_movements WHERE $cogsWhere',
       params: params,
     );
-    final wasteRows = await db.queryMaps(
+    final wasteFuture = db.queryMaps(
       '''
       SELECT i.name AS ingredient_name, i.base_unit,
              SUM(ABS(sm.quantity_base))::DOUBLE PRECISION AS wasted_base,
@@ -595,8 +604,11 @@ class ReportService {
       ''',
       params: params,
     );
+    final salesFuture = getSalesReport(fromDate: fromDate, toDate: toDate, branchId: branchId);
 
-    final sales = await getSalesReport(fromDate: fromDate, toDate: toDate);
+    final cogsRow = await cogsFuture;
+    final wasteRows = await wasteFuture;
+    final sales = await salesFuture;
     final netSales = asInt((sales['summary'] as Map<String, dynamic>)['net_sales_paisa']);
     final cogs = asInt(cogsRow?['cogs_paisa']);
     final totalWaste = wasteRows.fold<int>(0, (s, r) => s + asInt(r['waste_cost_paisa']));
