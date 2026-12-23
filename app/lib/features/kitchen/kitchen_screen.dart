@@ -170,30 +170,50 @@ class _KitchenScreenState extends State<KitchenScreen> {
 
   Duration _wait(_Ticket t) => Duration(seconds: t.baseWaitSeconds) + _now.difference(_fetchedAt);
 
-  Future<void> _setStatus(_Ticket t, String next) async {
+  Future<void> _setStatus(_Ticket t, String next, {String? undoFrom}) async {
     setState(() {
       _busy.add(t.key);
       _cardErrors.remove(t.key);
     });
+    var updated = 0;
     try {
       for (final it in t.items) {
         await widget.state.api.patch('/api/kitchen/items/${it['id']}/status', {'kitchen_status': next});
+        updated++;
+      }
+      if (mounted && undoFrom != null) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('${t.orderNumber} marked ${prettyCode(next).toLowerCase()}.'),
+              action: SnackBarAction(
+                label: 'Undo',
+                textColor: Colors.white,
+                onPressed: () => _setStatus(t, undoFrom),
+              ),
+            ),
+          );
       }
     } catch (e) {
-      if (mounted) setState(() => _cardErrors[t.key] = errorText(e));
+      if (mounted) {
+        setState(() => _cardErrors[t.key] = updated > 0
+            ? 'Some items updated before an error occurred: ${errorText(e)}'
+            : errorText(e));
+      }
     }
     if (mounted) setState(() => _busy.remove(t.key));
     await _load(silent: true);
   }
 
-  Future<void> _advance(_Ticket t) => _setStatus(
-        t,
-        switch (t.status) {
-          'new' => 'preparing',
-          'preparing' => 'ready',
-          _ => 'served',
-        },
-      );
+  Future<void> _advance(_Ticket t) {
+    final next = switch (t.status) {
+      'new' => 'preparing',
+      'preparing' => 'ready',
+      _ => 'served',
+    };
+    return _setStatus(t, next, undoFrom: t.status);
+  }
 
   Future<void> _stepBack(_Ticket t) => _setStatus(
         t,
@@ -219,7 +239,8 @@ class _KitchenScreenState extends State<KitchenScreen> {
             title: 'Kitchen',
             subtitle: _loading
                 ? 'Loading the queue'
-                : '$total open ticket${total == 1 ? '' : 's'}. Updated ${formatTimePkt(_fetchedAt.toUtc().toIso8601String())}.',
+                : '${_station == 'all' ? '' : '${prettyCode(_station)}: '}'
+                    '$total open ticket${total == 1 ? '' : 's'}. Updated ${formatTimePkt(_fetchedAt.toUtc().toIso8601String())}.',
             actions: [
               OutlinedButton.icon(
                 onPressed: _loading ? null : () => _load(),
@@ -268,6 +289,8 @@ class _KitchenScreenState extends State<KitchenScreen> {
       children: [
         for (final s in _stations)
           ChoiceChip(
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
             label: Text(s.$2),
             selected: _station == s.$1,
             onSelected: (_) {
@@ -344,12 +367,13 @@ class _KitchenScreenState extends State<KitchenScreen> {
         ),
       );
     }
-    return ListView.separated(
+    final listView = ListView.separated(
       padding: EdgeInsets.all(inColumn ? ViolaSpace.s12 : 0),
       itemCount: list.length,
       separatorBuilder: (_, __) => const SizedBox(height: ViolaSpace.s12),
       itemBuilder: (_, i) => _ticketCard(list[i]),
     );
+    return inColumn ? listView : RefreshIndicator(onRefresh: _load, child: listView);
   }
 
   Widget _ticketCard(_Ticket t) {
@@ -367,9 +391,10 @@ class _KitchenScreenState extends State<KitchenScreen> {
     final busy = _busy.contains(t.key);
     final error = _cardErrors[t.key];
     final stations = t.items.map((i) => i['kitchen_station']?.toString() ?? '').where((s) => s.isNotEmpty).toSet();
+    final customer = (t.items.first['customer_name'] ?? '').toString().trim();
     final place = t.tableNumber != null && t.tableNumber!.isNotEmpty
-        ? '${prettyCode(t.orderType)}, table ${t.tableNumber}'
-        : prettyCode(t.orderType);
+        ? '${prettyCode(t.orderType)} • Table ${t.tableNumber}'
+        : [prettyCode(t.orderType), if (customer.isNotEmpty) customer].join(' • ');
     final (label, icon) = switch (t.status) {
       'new' => ('Start preparing', Icons.play_arrow_outlined),
       'preparing' => ('Mark ready', Icons.check_outlined),
@@ -426,37 +451,51 @@ class _KitchenScreenState extends State<KitchenScreen> {
           ],
           const SizedBox(height: ViolaSpace.s16),
           if (widget.state.hasPerm(Permissions.kitchenUpdateStatus))
-            Row(
-              children: [
-                if (t.status != 'new') ...[
-                  SizedBox(
-                    height: 56,
-                    child: OutlinedButton.icon(
-                      onPressed: busy ? null : () => _stepBack(t),
-                      icon: const Icon(Icons.undo_outlined, size: 20),
-                      label: const Text('Back'),
+            LayoutBuilder(
+              builder: (context, c) {
+                final narrowCard = c.maxWidth < 260 && t.status != 'new';
+                return Row(
+                  children: [
+                    if (t.status != 'new') ...[
+                      SizedBox(
+                        height: 52,
+                        child: narrowCard
+                            ? OutlinedButton(
+                                style: OutlinedButton.styleFrom(minimumSize: const Size(52, 52), padding: EdgeInsets.zero),
+                                onPressed: busy ? null : () => _stepBack(t),
+                                child: const Tooltip(message: 'Step back', child: Icon(Icons.undo_outlined, size: 20)),
+                              )
+                            : OutlinedButton.icon(
+                                onPressed: busy ? null : () => _stepBack(t),
+                                icon: const Icon(Icons.undo_outlined, size: 18),
+                                label: const Text('Back'),
+                              ),
+                      ),
+                      const SizedBox(width: ViolaSpace.s8),
+                    ],
+                    Expanded(
+                      child: SizedBox(
+                        height: 52,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
+                            textStyle: ViolaType.body14Semi,
+                          ),
+                          onPressed: busy ? null : () => _advance(t),
+                          icon: busy
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2, color: ViolaColors.muted),
+                                )
+                              : Icon(icon, size: 20),
+                          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: ViolaSpace.s8),
-                ],
-                Expanded(
-                  child: SizedBox(
-                    height: 56,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(textStyle: ViolaType.body16Semi),
-                      onPressed: busy ? null : () => _advance(t),
-                      icon: busy
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2, color: ViolaColors.muted),
-                            )
-                          : Icon(icon, size: 22),
-                      label: Text(label),
-                    ),
-                  ),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
         ],
       ),

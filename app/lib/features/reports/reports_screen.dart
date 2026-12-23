@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/files/save_file.dart';
@@ -38,6 +39,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
   String _section = 'hourly';
   DateRangeValue _range = DateRangeValue.lastDays(7);
   int _lastNavId = 0;
+  int _lastTick = 0;
+  int _lastBranchId = 0;
+  Timer? _tickDebounce;
 
   Map<String, dynamic>? _hourly;
   Map<String, dynamic>? _sales;
@@ -61,6 +65,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   void initState() {
     super.initState();
+    _lastTick = s.realtimeTick;
+    _lastBranchId = s.activeBranchId;
     s.addListener(_onStateChanged);
     s.navRequest.addListener(_onNav);
     _onNav();
@@ -70,13 +76,29 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   @override
   void dispose() {
+    _tickDebounce?.cancel();
     s.removeListener(_onStateChanged);
     s.navRequest.removeListener(_onNav);
     super.dispose();
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (s.activeBranchId != _lastBranchId) {
+      _lastBranchId = s.activeBranchId;
+      _lastTick = s.realtimeTick;
+      _tickDebounce?.cancel();
+      _load(force: true);
+      return;
+    }
+    if (s.realtimeTick != _lastTick) {
+      _lastTick = s.realtimeTick;
+      _tickDebounce?.cancel();
+      _tickDebounce = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted) _load(force: true);
+      });
+    }
+    setState(() {});
   }
 
   void _onNav() {
@@ -162,7 +184,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       );
     }
     final current = reports.firstWhere((r) => r.id == _section, orElse: () => reports.first);
-    final phone = isPhoneWidth(context);
+    final phone = isPhoneWidth(context) || MediaQuery.sizeOf(context).width < 920;
     final gutter = pageGutter(context);
 
     final header = Padding(
@@ -170,6 +192,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
       child: PageHeader(
         title: current.label,
         subtitle: current.blurb,
+        actions: [
+          IconButton(
+            tooltip: 'Refresh report',
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh_outlined),
+          ),
+        ],
         primaryAction: current.id == 'hourly'
             ? ElevatedButton.icon(
                 onPressed: _exporting || _loading ? null : _exportHourly,
@@ -397,9 +426,23 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   height: 180,
                 ),
                 const SizedBox(height: ViolaSpace.s8),
-                Text(
-                  '${billCount(toInt(day['day_order_count']))} • Net sales ${formatPkr(day['day_net_sales_paisa'])}',
-                  style: ViolaType.body14Semi,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: ViolaSpace.s8,
+                  runSpacing: ViolaSpace.s8,
+                  children: [
+                    Text(
+                      '${billCount(toInt(day['day_order_count']))} • Net sales ${formatPkr(day['day_net_sales_paisa'])}',
+                      style: ViolaType.body14Semi,
+                    ),
+                    if (selIdx != null && selIdx >= 0 && points[selIdx].count > 0)
+                      OutlinedButton.icon(
+                        onPressed: () => openBills(date, _selHour!),
+                        icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                        label: const Text('View bills'),
+                      ),
+                  ],
                 ),
               ],
             ),
@@ -478,7 +521,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               ),
               const SizedBox(height: ViolaSpace.s8),
               Text(
-                'Select a cell to open the bills for that date and hour. Darker green means higher net sales. Hours: a = AM, p = PM.',
+                'Select a cell to open the bills for that date and hour. Deeper sage green means higher net sales.',
                 style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
               ),
             ],
@@ -654,6 +697,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
           Row(
             children: [
               Expanded(child: Text(billCount(toInt(sm['order_count'])), style: ViolaType.body14Semi)),
+              const SizedBox(width: ViolaSpace.s12),
               Text('Average bill ${formatPkr(sm['average_bill_paisa'])}', style: ViolaType.body14Semi),
             ],
           ),
@@ -661,7 +705,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
             Padding(
               padding: const EdgeInsets.only(top: ViolaSpace.s8),
               child: Text(
-                'Demo data: ${toInt(sm['demo_order_count'])} of these bills are seeded demo records.',
+                'Sample data: ${toInt(sm['demo_order_count'])} of these bills are sample practice bills.',
                 style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
               ),
             ),
@@ -768,7 +812,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
                                     Text(w['ingredient_name'].toString(), style: ViolaType.body14Semi),
-                                    Text('${toInt(w['incidents'])} entries', style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                                    Text(
+                                      '${toInt(w['incidents'])} ${toInt(w['incidents']) == 1 ? 'entry' : 'entries'}',
+                                      style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                                    ),
                                   ],
                                 ),
                               ),
@@ -791,6 +838,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         child: Row(
           children: [
             Expanded(child: Text(k, style: bold ? ViolaType.body16Bold : ViolaType.body14)),
+            const SizedBox(width: ViolaSpace.s12),
             Text(v, style: bold ? ViolaType.amount16() : ViolaType.amount14(bold: false)),
           ],
         ),

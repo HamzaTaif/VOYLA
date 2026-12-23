@@ -147,6 +147,7 @@ Handler buildApiHandler(AppContext ctx) {
         'rf': body['receipt_footer'],
       },
     );
+    ctx.hub.broadcast('settings.updated', {'type': 'business'});
     return jsonOk({'business': updated});
   });
 
@@ -188,6 +189,7 @@ Handler buildApiHandler(AppContext ctx) {
       "INSERT INTO registers (branch_id, code, name) VALUES (@bid, 'POS-1', 'Counter Till 1')",
       params: {'bid': asInt(row['id'])},
     );
+    ctx.hub.broadcast('settings.updated', {'type': 'branch', 'branch_id': row['id']});
     return jsonOk({'branch': row}, statusCode: 201);
   });
 
@@ -230,6 +232,9 @@ Handler buildApiHandler(AppContext ctx) {
         'kcn': b['kpra_credit_note_url'],
       },
     );
+    if (updated != null) {
+      ctx.hub.broadcast('settings.updated', {'type': 'branch', 'branch_id': int.parse(id)});
+    }
     return jsonOk({'branch': updated});
   });
 
@@ -265,6 +270,7 @@ Handler buildApiHandler(AppContext ctx) {
         'def': b['is_default'] ?? false,
       },
     );
+    ctx.hub.broadcast('settings.updated', {'type': 'printer', 'printer_id': row?['id']});
     return jsonOk({'printer': row}, statusCode: 201);
   });
 
@@ -303,6 +309,7 @@ Handler buildApiHandler(AppContext ctx) {
       },
     );
     if (updated == null) throw const ApiException(404, 'Printer not found.');
+    ctx.hub.broadcast('settings.updated', {'type': 'printer', 'printer_id': pid});
     return jsonOk({'printer': updated});
   });
 
@@ -315,6 +322,7 @@ Handler buildApiHandler(AppContext ctx) {
     await ctx.db.execute('DELETE FROM print_jobs WHERE printer_id = @id', params: {'id': pid});
     final res = await ctx.db.execute('DELETE FROM printers WHERE id = @id', params: {'id': pid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Printer not found.');
+    ctx.hub.broadcast('settings.updated', {'type': 'printer', 'deleted_printer_id': pid});
     return jsonOk({'ok': true});
   });
 
@@ -700,6 +708,7 @@ Handler buildApiHandler(AppContext ctx) {
         'min': asInt(b['min_order_paisa']),
       },
     );
+    ctx.hub.broadcast('menu.updated', {'promotion_id': promo?['id']});
     return jsonOk({'promotion': promo}, statusCode: 201);
   });
 
@@ -828,6 +837,7 @@ Handler buildApiHandler(AppContext ctx) {
     ctx.security.requirePermission(user, Permissions.posOperate);
     await ctx.db.execute("UPDATE orders SET status = 'held', updated_at = NOW() WHERE id = @id AND status = 'open'",
         params: {'id': int.parse(id)});
+    ctx.hub.broadcast('order.updated', {'order_id': int.parse(id), 'status': 'held'});
     return jsonOk({'order': await ctx.pos.getOrderById(int.parse(id))});
   });
 
@@ -836,6 +846,7 @@ Handler buildApiHandler(AppContext ctx) {
     ctx.security.requirePermission(user, Permissions.posOperate);
     await ctx.db.execute("UPDATE orders SET status = 'open', updated_at = NOW() WHERE id = @id AND status = 'held'",
         params: {'id': int.parse(id)});
+    ctx.hub.broadcast('order.updated', {'order_id': int.parse(id), 'status': 'open'});
     return jsonOk({'order': await ctx.pos.getOrderById(int.parse(id))});
   });
 
@@ -861,6 +872,7 @@ Handler buildApiHandler(AppContext ctx) {
     ctx.security.requirePermission(user, Permissions.tablesOperate);
     await ctx.db.execute("UPDATE orders SET status = 'voided', updated_at = NOW() WHERE id = @id AND status = 'pending_review'",
         params: {'id': int.parse(id)});
+    ctx.hub.broadcast('order.updated', {'order_id': int.parse(id), 'status': 'voided'});
     return jsonOk({'order': await ctx.pos.getOrderById(int.parse(id))});
   });
 
@@ -978,6 +990,7 @@ Handler buildApiHandler(AppContext ctx) {
       notes: b['notes'] as String? ?? '',
       actor: user,
     );
+    ctx.hub.broadcast('shift.updated', {'shift_id': s['id'], 'action': 'open'});
     return jsonOk({'shift': s}, statusCode: 201);
   });
 
@@ -996,6 +1009,7 @@ Handler buildApiHandler(AppContext ctx) {
       reason: b['reason'] as String? ?? 'Cash drawer adjustment',
       actor: user,
     );
+    ctx.hub.broadcast('shift.updated', {'shift_id': int.parse(id), 'action': 'cash_movement'});
     return jsonOk({'shift': s});
   });
 
@@ -1008,6 +1022,7 @@ Handler buildApiHandler(AppContext ctx) {
       notes: b['notes'] as String? ?? '',
       actor: user,
     );
+    ctx.hub.broadcast('shift.updated', {'shift_id': int.parse(id), 'action': 'close'});
     return jsonOk({'shift': s});
   });
 
@@ -1225,6 +1240,7 @@ Handler buildApiHandler(AppContext ctx) {
       "UPDATE dining_tables SET status = 'available', joined_with_table_id = NULL WHERE id = @id OR joined_with_table_id = @id",
       params: {'id': tid},
     );
+    ctx.hub.broadcast('tables.updated', {'unjoined_table_id': tid});
     return jsonOk({'ok': true});
   });
 
@@ -1266,6 +1282,7 @@ Handler buildApiHandler(AppContext ctx) {
         params: {'tid': asInt(b['table_id'])},
       );
     }
+    ctx.hub.broadcast('tables.updated', {'reservation_id': row?['id'], 'table_id': b['table_id']});
     return jsonOk({'reservation': row}, statusCode: 201);
   });
 
@@ -1312,6 +1329,7 @@ Handler buildApiHandler(AppContext ctx) {
         'notes': b['notes'] ?? '',
       },
     );
+    ctx.hub.broadcast('tables.updated', {'waitlist_id': row?['id']});
     return jsonOk({'entry': row}, statusCode: 201);
   });
 
@@ -1326,6 +1344,7 @@ Handler buildApiHandler(AppContext ctx) {
     );
     await ctx.db.execute("UPDATE dining_tables SET status = 'occupied' WHERE id = @tid",
         params: {'tid': tableId});
+    ctx.hub.broadcast('tables.updated', {'waitlist_id': int.parse(id), 'table_id': tableId});
     return jsonOk({'entry': updated});
   });
 
@@ -1367,6 +1386,7 @@ Handler buildApiHandler(AppContext ctx) {
         'cost': asDouble(b['avg_cost_per_base_paisa']),
       },
     );
+    ctx.hub.broadcast('inventory.updated', {'ingredient_id': row?['id']});
     return jsonOk({'ingredient': row}, statusCode: 201);
   });
 
@@ -1403,6 +1423,7 @@ Handler buildApiHandler(AppContext ctx) {
         'cost': b['avg_cost_per_base_paisa'],
       },
     );
+    ctx.hub.broadcast('inventory.updated', {'ingredient_id': iid});
     return jsonOk({'ingredient': updated});
   });
 
@@ -1425,6 +1446,7 @@ Handler buildApiHandler(AppContext ctx) {
     await ctx.db.execute('DELETE FROM stock_balances WHERE ingredient_id = @id', params: {'id': iid});
     final res = await ctx.db.execute('DELETE FROM ingredients WHERE id = @id', params: {'id': iid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Ingredient not found.');
+    ctx.hub.broadcast('inventory.updated', {'deleted_ingredient_id': iid});
     return jsonOk({'ok': true});
   });
 
@@ -1449,6 +1471,7 @@ Handler buildApiHandler(AppContext ctx) {
       ''',
       params: {'bid': bid, 'code': code, 'name': name, 'def': b['is_default'] == true},
     );
+    ctx.hub.broadcast('inventory.updated', {'storage_location_id': row?['id']});
     return jsonOk({'storage_location': row}, statusCode: 201);
   });
 
@@ -1466,6 +1489,7 @@ Handler buildApiHandler(AppContext ctx) {
     await ctx.db.execute('DELETE FROM stock_balances WHERE storage_location_id = @id', params: {'id': slid});
     final res = await ctx.db.execute('DELETE FROM storage_locations WHERE id = @id', params: {'id': slid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Storage location not found.');
+    ctx.hub.broadcast('inventory.updated', {'deleted_storage_location_id': slid});
     return jsonOk({'ok': true});
   });
 
@@ -1503,6 +1527,7 @@ Handler buildApiHandler(AppContext ctx) {
       notes: b['notes'] as String? ?? '',
       actor: user,
     );
+    ctx.hub.broadcast('inventory.updated', {'ingredient_id': asInt(b['ingredient_id'])});
     return jsonOk({'movement': mv}, statusCode: 201);
   });
 
@@ -1520,6 +1545,7 @@ Handler buildApiHandler(AppContext ctx) {
       notes: b['notes'] as String? ?? '',
       actor: user,
     );
+    ctx.hub.broadcast('inventory.updated', {'ingredient_id': asInt(b['ingredient_id']), 'transfer': true});
     return jsonOk(res, statusCode: 201);
   });
 
@@ -1565,6 +1591,7 @@ Handler buildApiHandler(AppContext ctx) {
       ingredients: (b['ingredients'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
       notes: b['notes'] as String? ?? '',
     );
+    ctx.hub.broadcast('inventory.updated', {'recipe_id': saved['id']});
     return jsonOk({'recipe': saved}, statusCode: 201);
   });
 
@@ -1574,6 +1601,7 @@ Handler buildApiHandler(AppContext ctx) {
     final rid = int.parse(id);
     final res = await ctx.db.execute('DELETE FROM recipes WHERE id = @id', params: {'id': rid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Recipe not found.');
+    ctx.hub.broadcast('inventory.updated', {'deleted_recipe_id': rid});
     return jsonOk({'ok': true});
   });
 
@@ -1602,6 +1630,7 @@ Handler buildApiHandler(AppContext ctx) {
     ctx.security.requirePermission(user, Permissions.recipeManage);
     final bytes = await _extractExcelBytes(req);
     final res = await ctx.excel.commitRecipesExcel(bytes: bytes, actor: user);
+    ctx.hub.broadcast('inventory.updated', {'recipes_imported': true});
     return jsonOk(res, statusCode: 201);
   });
 
@@ -1637,6 +1666,7 @@ Handler buildApiHandler(AppContext ctx) {
       openingBalancePaisa: asInt(b['opening_balance_paisa']),
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'supplier_id': s['id']});
     return jsonOk({'supplier': s}, statusCode: 201);
   });
 
@@ -1671,6 +1701,7 @@ Handler buildApiHandler(AppContext ctx) {
       },
     );
     if (updated == null) throw const ApiException(404, 'Supplier not found.');
+    ctx.hub.broadcast('suppliers.updated', {'supplier_id': sid});
     return jsonOk({'supplier': updated});
   });
 
@@ -1692,6 +1723,7 @@ Handler buildApiHandler(AppContext ctx) {
     }
     final res = await ctx.db.execute('DELETE FROM suppliers WHERE id = @id', params: {'id': sid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Supplier not found.');
+    ctx.hub.broadcast('suppliers.updated', {'deleted_supplier_id': sid});
     return jsonOk({'ok': true});
   });
 
@@ -1724,6 +1756,7 @@ Handler buildApiHandler(AppContext ctx) {
       lines: (b['lines'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'purchase_order_id': po['id']});
     return jsonOk({'purchase_order': po}, statusCode: 201);
   });
 
@@ -1757,6 +1790,9 @@ Handler buildApiHandler(AppContext ctx) {
       lines: (b['lines'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'source': 'supplier_invoice'});
+    ctx.hub.broadcast('inventory.updated', {'source': 'supplier_invoice'});
+    ctx.hub.broadcast('accounting.updated', {'source': 'supplier_invoice'});
     return jsonOk({'voucher': v}, statusCode: 201);
   });
 
@@ -1772,6 +1808,8 @@ Handler buildApiHandler(AppContext ctx) {
       supplierInvoiceId: int.parse(id),
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'supplier_invoice_id': int.parse(id)});
+    ctx.hub.broadcast('inventory.updated', {'source': 'supplier_receive'});
     return jsonOk({'voucher': v});
   });
 
@@ -1806,6 +1844,9 @@ Handler buildApiHandler(AppContext ctx) {
       receiveStockNow: body['receive_stock_now'] == true,
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'imported': true});
+    ctx.hub.broadcast('inventory.updated', {'source': 'supplier_import'});
+    ctx.hub.broadcast('accounting.updated', {'source': 'supplier_import'});
     return jsonOk(res, statusCode: 201);
   });
 
@@ -1823,6 +1864,9 @@ Handler buildApiHandler(AppContext ctx) {
       reason: b['reason'] as String? ?? 'Damaged / rejected stock',
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'purchase_return': true});
+    ctx.hub.broadcast('inventory.updated', {'source': 'purchase_return'});
+    ctx.hub.broadcast('accounting.updated', {'source': 'purchase_return'});
     return jsonOk({'purchase_return': ret}, statusCode: 201);
   });
 
@@ -1841,6 +1885,8 @@ Handler buildApiHandler(AppContext ctx) {
       idempotencyKey: b['idempotency_key'] as String?,
       actor: user,
     );
+    ctx.hub.broadcast('suppliers.updated', {'payment': true});
+    ctx.hub.broadcast('accounting.updated', {'source': 'supplier_payment'});
     return jsonOk({'voucher': voucher}, statusCode: 201);
   });
 
@@ -1907,6 +1953,7 @@ Handler buildApiHandler(AppContext ctx) {
       lines: lines,
       createdByUserId: user.id,
     );
+    ctx.hub.broadcast('accounting.updated', {'journal_id': entry['id']});
     return jsonOk({'journal': entry}, statusCode: 201);
   });
 
@@ -1918,6 +1965,7 @@ Handler buildApiHandler(AppContext ctx) {
       reason: b['reason'] as String? ?? 'Accounting correction',
       actor: user,
     );
+    ctx.hub.broadcast('accounting.updated', {'reversed_journal_id': int.parse(id)});
     return jsonOk({'reversal': rev}, statusCode: 201);
   });
 
@@ -1947,6 +1995,7 @@ Handler buildApiHandler(AppContext ctx) {
       description: b['description'] as String? ?? '',
       actor: user,
     );
+    ctx.hub.broadcast('accounting.updated', {'expense_id': exp['id']});
     return jsonOk({'expense': exp}, statusCode: 201);
   });
 
@@ -1968,6 +2017,7 @@ Handler buildApiHandler(AppContext ctx) {
       }
     }
     await ctx.db.execute('DELETE FROM expenses WHERE id = @id', params: {'id': eid});
+    ctx.hub.broadcast('accounting.updated', {'deleted_expense_id': eid});
     return jsonOk({'ok': true});
   });
 
@@ -2040,6 +2090,7 @@ Handler buildApiHandler(AppContext ctx) {
         'hr': asInt(b['hourly_rate_paisa']),
       },
     );
+    ctx.hub.broadcast('staff.updated', {'staff_id': row?['id']});
     return jsonOk({'staff': row}, statusCode: 201);
   });
 
@@ -2082,6 +2133,7 @@ Handler buildApiHandler(AppContext ctx) {
         'pinh': newPin.isNotEmpty ? ctx.security.hashSecret(newPin) : '',
       },
     );
+    ctx.hub.broadcast('staff.updated', {'staff_id': uid});
     return jsonOk({'staff': updated});
   });
 
@@ -2102,6 +2154,7 @@ Handler buildApiHandler(AppContext ctx) {
     }
     await ctx.db.execute('UPDATE users SET is_active = FALSE, updated_at = NOW() WHERE id = @id',
         params: {'id': uid});
+    ctx.hub.broadcast('staff.updated', {'deactivated_staff_id': uid});
     return jsonOk({'ok': true});
   });
 
@@ -2199,6 +2252,8 @@ Handler buildApiHandler(AppContext ctx) {
         'is_active': updated!['is_active'],
       },
     );
+    ctx.hub.broadcast('staff.updated', {'access_user_id': uid});
+    ctx.hub.broadcast('settings.updated', {'type': 'access', 'user_id': uid});
     return jsonOk({'user': accessRow(updated)});
   });
 
@@ -2236,6 +2291,7 @@ Handler buildApiHandler(AppContext ctx) {
         'notes': b['notes'] ?? '',
       },
     );
+    ctx.hub.broadcast('staff.updated', {'attendance_user_id': user.id});
     return jsonOk({'attendance': row}, statusCode: 201);
   });
 
@@ -2257,6 +2313,7 @@ Handler buildApiHandler(AppContext ctx) {
       ''',
       params: {'id': asInt(open['id'])},
     );
+    ctx.hub.broadcast('staff.updated', {'attendance_user_id': user.id});
     return jsonOk({'attendance': updated});
   });
 
@@ -2324,6 +2381,7 @@ Handler buildApiHandler(AppContext ctx) {
         'notes': b['notes'] ?? '',
       },
     );
+    ctx.hub.broadcast('customers.updated', {'customer_id': row?['id']});
     return jsonOk({'customer': row}, statusCode: 201);
   });
 
@@ -2366,6 +2424,7 @@ Handler buildApiHandler(AppContext ctx) {
       },
     );
     if (updated == null) throw const ApiException(404, 'Customer not found.');
+    ctx.hub.broadcast('customers.updated', {'customer_id': cid});
     return jsonOk({'customer': updated});
   });
 
@@ -2377,6 +2436,7 @@ Handler buildApiHandler(AppContext ctx) {
     await ctx.db.execute('DELETE FROM loyalty_transactions WHERE customer_id = @id', params: {'id': cid});
     final res = await ctx.db.execute('DELETE FROM customers WHERE id = @id', params: {'id': cid});
     if (res.affectedRows == 0) throw const ApiException(404, 'Customer not found.');
+    ctx.hub.broadcast('customers.updated', {'deleted_customer_id': cid});
     return jsonOk({'ok': true});
   });
 
@@ -2418,6 +2478,7 @@ Handler buildApiHandler(AppContext ctx) {
       );
       return row;
     });
+    ctx.hub.broadcast('customers.updated', {'customer_id': cid});
     return jsonOk({'customer': updated});
   });
 
@@ -2572,6 +2633,7 @@ Handler buildApiHandler(AppContext ctx) {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.kpraRetry);
     final updated = await ctx.kpra.submitInvoice(int.parse(id));
+    ctx.hub.broadcast('kpra.updated', {'invoice_id': int.parse(id)});
     return jsonOk({'invoice': updated});
   });
 
@@ -2586,13 +2648,16 @@ Handler buildApiHandler(AppContext ctx) {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.kpraRetry);
     final updated = await ctx.kpra.submitCreditNote(int.parse(id));
+    ctx.hub.broadcast('kpra.updated', {'credit_note_id': int.parse(id)});
     return jsonOk({'credit_note': updated});
   });
 
   r.post('/api/kpra/retry-all', (Request req) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.kpraRetry);
-    return jsonOk(await ctx.kpra.processPendingRetries(includeFailed: true, ignoreBackoff: true));
+    final res = await ctx.kpra.processPendingRetries(includeFailed: true, ignoreBackoff: true);
+    ctx.hub.broadcast('kpra.updated', {'retry_all': true});
+    return jsonOk(res);
   });
 
   // Global error handling & CORS middleware

@@ -39,6 +39,8 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
   String? _notice;
   int _lastNavId = 0;
   int? _pendingCustomerId;
+  int _lastTick = 0;
+  Timer? _tickDebounce;
 
   ViolaAppState get _state => widget.state;
   bool get _canStaff => _state.hasPerm(Permissions.staffView);
@@ -52,6 +54,8 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
   @override
   void initState() {
     super.initState();
+    _lastTick = _state.realtimeTick;
+    _state.addListener(_onAppState);
     _state.navRequest.addListener(_onNav);
     _load();
     _onNav();
@@ -59,10 +63,24 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
 
   @override
   void dispose() {
+    _tickDebounce?.cancel();
+    _state.removeListener(_onAppState);
     _state.navRequest.removeListener(_onNav);
     _debounce?.cancel();
     _search.dispose();
     super.dispose();
+  }
+
+  void _onAppState() {
+    if (!mounted) return;
+    if (_state.realtimeTick != _lastTick) {
+      _lastTick = _state.realtimeTick;
+      _tickDebounce?.cancel();
+      _tickDebounce = Timer(const Duration(seconds: 1), () {
+        if (mounted) _load(silent: true);
+      });
+    }
+    setState(() {});
   }
 
   void _onNav() {
@@ -316,7 +334,7 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
       ),
       onSubmit: () async {
         final d = int.tryParse(deltaCtrl.text.trim());
-        if (d == null || d == 0) return 'Enter a non-zero integer (e.g. 50 or -20).';
+        if (d == null || d == 0) return 'Enter a whole number such as 50 to add or -20 to deduct.';
         await _state.api.post('/api/customers/${cust['id']}/loyalty', {
           'points_delta': d,
           'reason': reasonCtrl.text.trim(),
@@ -334,22 +352,33 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
   }
 
   Future<bool> _deleteCustomer(Map<String, dynamic> cust) async {
-    final ok = await showViolaForm(
-      context,
-      title: 'Delete ${cust['full_name']}?',
-      subtitle: 'Past bills keep their amounts, but the customer link is cleared.',
-      confirmLabel: 'Delete customer',
-      builder: (_, __, ___) => Text('Delete customer "${cust['full_name']}" (${cust['phone']})?', style: ViolaType.body14),
-      onSubmit: () async {
-        await _state.api.delete('/api/customers/${cust['id']}');
-        return null;
-      },
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${cust['full_name']}?'),
+        content: Text('Past bills keep their amounts, but "${cust['full_name']}" (${cust['phone']}) will be removed.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete customer'),
+          ),
+        ],
+      ),
     );
-    if (ok && mounted) {
-      setState(() => _notice = 'Customer deleted.');
-      _load(silent: true);
+    if (confirm != true || !mounted) return false;
+    try {
+      await _state.api.delete('/api/customers/${cust['id']}');
+      if (mounted) {
+        setState(() => _notice = 'Customer deleted.');
+        _load(silent: true);
+      }
+      return true;
+    } catch (e) {
+      if (mounted) showToast(context, errorText(e), isError: true);
+      return false;
     }
-    return ok;
   }
 
   Future<void> _openStaffForm([Map<String, dynamic>? existing]) async {
@@ -361,6 +390,8 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
     final passCtrl = TextEditingController();
     final pinCtrl = TextEditingController();
     var isActive = existing?['is_active'] != false;
+    var obscurePass = true;
+    var obscurePin = true;
 
     final ok = await showViolaForm(
       context,
@@ -371,27 +402,70 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
       builder: (_, refresh, submit) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TextField(controller: fullCtrl, decoration: const InputDecoration(labelText: 'Full name')),
+          TextField(
+            controller: fullCtrl,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Full name'),
+          ),
           const SizedBox(height: ViolaSpace.s12),
           if (!editing) ...[
-            TextField(controller: userCtrl, decoration: const InputDecoration(labelText: 'Username')),
+            TextField(
+              controller: userCtrl,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(labelText: 'Username'),
+            ),
             const SizedBox(height: ViolaSpace.s12),
           ],
-          TextField(controller: emailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Email')),
+          TextField(
+            controller: emailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Email'),
+          ),
           const SizedBox(height: ViolaSpace.s12),
-          TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Phone')),
+          TextField(
+            controller: phoneCtrl,
+            keyboardType: TextInputType.phone,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Phone'),
+          ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(
             controller: passCtrl,
-            obscureText: true,
-            decoration: InputDecoration(labelText: editing ? 'New password (leave blank to keep)' : 'Password'),
+            obscureText: obscurePass,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: editing ? 'New password (leave blank to keep)' : 'Password',
+              suffixIcon: IconButton(
+                tooltip: obscurePass ? 'Show password' : 'Hide password',
+                onPressed: () {
+                  obscurePass = !obscurePass;
+                  refresh();
+                },
+                icon: Icon(obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              ),
+            ),
           ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(
             controller: pinCtrl,
-            obscureText: true,
+            obscureText: obscurePin,
+            maxLength: 4,
             keyboardType: TextInputType.number,
-            decoration: InputDecoration(labelText: editing ? 'New 4-digit PIN (optional)' : '4-digit approval PIN (optional)'),
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              labelText: editing ? 'New 4-digit PIN (optional)' : '4-digit approval PIN (optional)',
+              counterText: '',
+              suffixIcon: IconButton(
+                tooltip: obscurePin ? 'Show PIN' : 'Hide PIN',
+                onPressed: () {
+                  obscurePin = !obscurePin;
+                  refresh();
+                },
+                icon: Icon(obscurePin ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+              ),
+            ),
           ),
           if (editing && toInt(existing['id']) != toInt(_state.currentUser?['id']))
             SwitchListTile(
@@ -802,7 +876,9 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
                         ],
                       ),
                     ),
+                    const SizedBox(width: ViolaSpace.s8),
                     Text('${toInt(c['loyalty_points'])} pts', style: ViolaType.amount16(color: ViolaColors.primary)),
+                    const SizedBox(width: ViolaSpace.s4),
                     const Icon(Icons.chevron_right_outlined, color: ViolaColors.subtle),
                   ],
                 ),
@@ -838,7 +914,9 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 56),
                       padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
-                      decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: ViolaColors.border))),
+                      decoration: BoxDecoration(
+                        border: i == _customers.length - 1 ? null : const Border(bottom: BorderSide(color: ViolaColors.border)),
+                      ),
                       child: Row(
                         children: [
                           Expanded(
@@ -932,6 +1010,15 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
                       : 'Clocked in at ${formatTimePkt(open['clock_in_at'])}'
                           '${since == null ? '' : ', ${formatWait(DateTime.now().toUtc().difference(since))} so far'}.',
                   style: ViolaType.body14,
+                ),
+                const SizedBox(height: ViolaSpace.s12),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ElevatedButton.icon(
+                    onPressed: _loading || _clockBusy ? null : () => _clock(open == null),
+                    icon: Icon(open == null ? Icons.login_outlined : Icons.logout_outlined, size: 18),
+                    label: Text(open == null ? 'Clock in now' : 'Clock out now'),
+                  ),
                 ),
                 if (_clockError != null) ...[
                   const SizedBox(height: ViolaSpace.s12),
@@ -1032,7 +1119,7 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
     return ListView(
       children: [
         Text(
-          'Owner and Manager accounts are set up and changed under Access in Settings. This list is for reference.',
+          'Owner and Manager accounts can be created or edited here. Permissions are customized under Settings → Access.',
           style: ViolaType.body14.copyWith(color: ViolaColors.muted),
         ),
         if (_state.hasPerm(Permissions.accessManage)) ...[
@@ -1134,10 +1221,11 @@ class _StaffLoyaltyScreenState extends State<StaffLoyaltyScreen> {
                 children: [
                   Expanded(
                     child: Text(
-                      '${prettyCode('${a['action']}'.replaceAll('.', '_'))}, ${prettyCode(a['entity_type'])} #${a['entity_id']}',
+                      prettyCode('${a['action']}'.replaceAll('.', '_')),
                       style: ViolaType.body14Bold,
                     ),
                   ),
+                  const SizedBox(width: ViolaSpace.s8),
                   Text(formatDateTimePkt(a['created_at']), style: ViolaType.caption12),
                 ],
               ),

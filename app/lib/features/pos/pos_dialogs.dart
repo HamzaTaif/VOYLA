@@ -28,6 +28,7 @@ class PosDialogShell extends StatelessWidget {
   final Widget child;
   final List<Widget> actions;
   final double maxWidth;
+  final bool showCloseButton;
 
   const PosDialogShell({
     super.key,
@@ -36,6 +37,7 @@ class PosDialogShell extends StatelessWidget {
     required this.child,
     required this.actions,
     this.maxWidth = 480,
+    this.showCloseButton = true,
   });
 
   @override
@@ -53,11 +55,19 @@ class PosDialogShell extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(ViolaSpace.s24, ViolaSpace.s16, ViolaSpace.s24, ViolaSpace.s12),
+              padding: const EdgeInsets.fromLTRB(ViolaSpace.s24, ViolaSpace.s16, ViolaSpace.s8, ViolaSpace.s12),
               child: Row(
                 children: [
                   Expanded(child: Text(title, style: ViolaType.title20, maxLines: 2, overflow: TextOverflow.ellipsis)),
                   if (titleTrailing != null) ...[const SizedBox(width: ViolaSpace.s8), titleTrailing!],
+                  if (showCloseButton) ...[
+                    const SizedBox(width: ViolaSpace.s4),
+                    IconButton(
+                      tooltip: 'Close',
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.close_outlined),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -183,7 +193,7 @@ class _ItemOptionsDialogState extends State<_ItemOptionsDialog> {
   late Map<String, dynamic>? _variant;
   final Map<int, Map<String, dynamic>> _mods = {};
   final _notes = TextEditingController();
-  final _guest = TextEditingController(text: 'Guest 1');
+  final _guest = TextEditingController();
 
   @override
   void initState() {
@@ -285,7 +295,7 @@ class _ItemOptionsDialogState extends State<_ItemOptionsDialog> {
             controller: _guest,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _add(),
-            decoration: const InputDecoration(labelText: 'Guest (used for splitting the bill)'),
+            decoration: const InputDecoration(labelText: 'Guest (for bill split, optional)', hintText: 'Guest 1'),
           ),
         ],
       ),
@@ -521,12 +531,22 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
                 ),
             ],
             onChanged: (v) => setState(() {
+              final prev = _customer;
+              final prevName = (prev?['full_name'] ?? '').toString().trim();
+              final prevPhone = (prev?['phone'] ?? '').toString().trim();
               _customerId = v;
               _points.clear();
               final c = _customer;
               if (c != null) {
-                if (_name.text.trim().isEmpty) _name.text = c['full_name'].toString();
-                if (_phone.text.trim().isEmpty) _phone.text = (c['phone'] ?? '').toString();
+                if (_name.text.trim().isEmpty || _name.text.trim() == prevName) {
+                  _name.text = c['full_name'].toString();
+                }
+                if (_phone.text.trim().isEmpty || _phone.text.trim() == prevPhone) {
+                  _phone.text = (c['phone'] ?? '').toString();
+                }
+              } else {
+                if (_name.text.trim() == prevName) _name.clear();
+                if (_phone.text.trim() == prevPhone) _phone.clear();
               }
             }),
           ),
@@ -561,6 +581,8 @@ class _OrderDetailsDialogState extends State<_OrderDetailsDialog> {
           TextField(
             controller: _promo,
             textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _apply(),
             decoration: const InputDecoration(labelText: 'Promo code (optional)', hintText: 'WELCOME10'),
           ),
           if (widget.canDiscount) ...[
@@ -633,7 +655,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
   bool _split = false;
   String _second = 'card';
   late final _tendered = TextEditingController(text: pkrInput(widget.totalPaisa));
-  late final _cashPart = TextEditingController(text: pkrInput(widget.totalPaisa ~/ 2));
+  late final _cashPart = TextEditingController(text: pkrInput(((widget.totalPaisa ~/ 100) ~/ 2) * 100));
   final _ref = TextEditingController();
   final _tenderedFocus = FocusNode();
   String? _formError;
@@ -716,7 +738,7 @@ class _PaymentDialogState extends State<PaymentDialog> {
       if (mounted) {
         setState(() {
           _submitting = false;
-          _submitError = e.toString();
+          _submitError = friendlyError(e);
         });
       }
     }
@@ -924,6 +946,7 @@ class _RefundDialogState extends State<_RefundDialog> {
   late String _type = _paid ? 'full' : 'void';
   String _paymentMethod = 'cash';
   bool _restock = false;
+  bool _obscurePin = true;
   final _reason = TextEditingController();
   final _pin = TextEditingController();
   final _manager = TextEditingController();
@@ -981,7 +1004,7 @@ class _RefundDialogState extends State<_RefundDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = friendlyError(e);
         });
       }
     }
@@ -989,15 +1012,16 @@ class _RefundDialogState extends State<_RefundDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final label = _type == 'void' ? 'Void bill' : 'Refund';
+    final label = _type == 'void' ? 'Confirm void' : 'Confirm refund';
     return PopScope(
       canPop: !_busy,
       child: PosDialogShell(
         title: 'Void or refund ${widget.order['order_number']}',
+        showCloseButton: !_busy,
         actions: [
           OutlinedButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger),
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
             onPressed: _busy ? null : _submit,
             child: _busy
                 ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
@@ -1007,6 +1031,27 @@ class _RefundDialogState extends State<_RefundDialog> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            Container(
+              padding: const EdgeInsets.all(ViolaSpace.s12),
+              decoration: BoxDecoration(
+                color: ViolaColors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(ViolaRadius.md),
+                border: Border.all(color: ViolaColors.border),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Bill ${widget.order['order_number']} • ${prettyCode(widget.order['status'])}',
+                      style: ViolaType.body14Semi,
+                    ),
+                  ),
+                  Text(formatPkr(widget.order['total_paisa']), style: ViolaType.amount16()),
+                ],
+              ),
+            ),
+            const SizedBox(height: ViolaSpace.s12),
             if (_error != null) ...[InlineError(_error!), const SizedBox(height: ViolaSpace.s12)],
             Wrap(
               spacing: ViolaSpace.s8,
@@ -1021,19 +1066,26 @@ class _RefundDialogState extends State<_RefundDialog> {
             ),
             if (_paid) ...[
               const SizedBox(height: ViolaSpace.s8),
-              Text('A KPRA credit note is created for refunds and voids on paid bills.', style: ViolaType.caption12),
-              const SizedBox(height: ViolaSpace.s12),
-              DropdownButtonFormField<String>(
-                initialValue: _paymentMethod,
-                decoration: const InputDecoration(labelText: 'Refund method'),
-                items: const [
-                  DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                  DropdownMenuItem(value: 'card', child: Text('Card')),
-                  DropdownMenuItem(value: 'jazzcash', child: Text('JazzCash')),
-                  DropdownMenuItem(value: 'easypaisa', child: Text('EasyPaisa')),
-                ],
-                onChanged: _busy ? null : (v) => setState(() => _paymentMethod = v ?? 'cash'),
+              Text(
+                _type == 'void'
+                    ? 'Voids the full paid bill and issues a KPRA credit note.'
+                    : 'Issues a KPRA credit note for the refunded amount.',
+                style: ViolaType.caption12,
               ),
+              if (_type != 'void') ...[
+                const SizedBox(height: ViolaSpace.s12),
+                DropdownButtonFormField<String>(
+                  initialValue: _paymentMethod,
+                  decoration: const InputDecoration(labelText: 'Refund method'),
+                  items: const [
+                    DropdownMenuItem(value: 'cash', child: Text('Cash')),
+                    DropdownMenuItem(value: 'card', child: Text('Card')),
+                    DropdownMenuItem(value: 'jazzcash', child: Text('JazzCash')),
+                    DropdownMenuItem(value: 'easypaisa', child: Text('EasyPaisa')),
+                  ],
+                  onChanged: _busy ? null : (v) => setState(() => _paymentMethod = v ?? 'cash'),
+                ),
+              ],
             ],
             const SizedBox(height: ViolaSpace.s16),
             if (_type == 'partial') ...[
@@ -1041,7 +1093,13 @@ class _RefundDialogState extends State<_RefundDialog> {
                 controller: _amount,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Refund amount before tax', prefixText: 'PKR '),
+                decoration: InputDecoration(
+                  labelText: 'Refund amount before tax',
+                  prefixText: 'PKR ',
+                  helperText: widget.order['subtotal_paisa'] != null
+                      ? 'Bill subtotal before tax: ${formatPkr(widget.order['subtotal_paisa'])}'
+                      : null,
+                ),
               ),
               const SizedBox(height: ViolaSpace.s12),
             ],
@@ -1070,15 +1128,23 @@ class _RefundDialogState extends State<_RefundDialog> {
               TextField(
                 controller: _manager,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Manager username'),
+                decoration: const InputDecoration(labelText: 'Manager username (optional)'),
               ),
               const SizedBox(height: ViolaSpace.s12),
               TextField(
                 controller: _pin,
-                obscureText: true,
+                obscureText: _obscurePin,
+                keyboardType: TextInputType.number,
                 textInputAction: TextInputAction.done,
                 onSubmitted: (_) => _submit(),
-                decoration: const InputDecoration(labelText: 'Manager approval PIN'),
+                decoration: InputDecoration(
+                  labelText: 'Manager approval PIN',
+                  suffixIcon: IconButton(
+                    tooltip: _obscurePin ? 'Show PIN' : 'Hide PIN',
+                    onPressed: () => setState(() => _obscurePin = !_obscurePin),
+                    icon: Icon(_obscurePin ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                  ),
+                ),
               ),
             ] else ...[
               const SizedBox(height: ViolaSpace.s4),
@@ -1342,7 +1408,7 @@ class _OpenShiftDialogState extends State<_OpenShiftDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = friendlyError(e);
         });
       }
     }
@@ -1422,7 +1488,7 @@ class _CashMovementDialogState extends State<_CashMovementDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = friendlyError(e);
         });
       }
     }
@@ -1462,7 +1528,19 @@ class _CashMovementDialogState extends State<_CashMovementDialog> {
             controller: _reason,
             textInputAction: TextInputAction.done,
             onSubmitted: (_) => _submit(),
-            decoration: const InputDecoration(labelText: 'Reason'),
+            decoration: const InputDecoration(labelText: 'Reason (optional)', hintText: 'e.g. Safe drop or supplier payout'),
+          ),
+          const SizedBox(height: ViolaSpace.s8),
+          Wrap(
+            spacing: ViolaSpace.s8,
+            runSpacing: ViolaSpace.s8,
+            children: [
+              for (final preset in const ['Safe drop', 'Supplier payout', 'Drawer float'])
+                ActionChip(
+                  label: Text(preset),
+                  onPressed: _busy ? null : () => setState(() => _reason.text = preset),
+                ),
+            ],
           ),
         ],
       ),
@@ -1511,9 +1589,8 @@ class _CloseShiftDialogState extends State<_CloseShiftDialog> {
     try {
       final res = await widget.state.api.get('/api/shifts/${widget.shiftId}');
       _shift = res['shift'] as Map<String, dynamic>;
-      if (_counted.text.isEmpty) _counted.text = pkrInput(toInt(_shift!['expected_cash_paisa']));
     } catch (e) {
-      _loadError = e.toString();
+      _loadError = friendlyError(e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -1536,7 +1613,7 @@ class _CloseShiftDialogState extends State<_CloseShiftDialog> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.toString();
+          _error = friendlyError(e);
         });
       }
     }
@@ -1560,8 +1637,9 @@ class _CloseShiftDialogState extends State<_CloseShiftDialog> {
     final byMethod = (s?['sales_by_payment_method'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final counted = parsePkr(_counted.text);
     return PosDialogShell(
-      title: 'Close shift ${widget.shiftId}',
+      title: 'Close cash shift',
       maxWidth: 440,
+      showCloseButton: !_busy,
       actions: [
         OutlinedButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
         ElevatedButton(
@@ -1607,7 +1685,11 @@ class _CloseShiftDialogState extends State<_CloseShiftDialog> {
                       textInputAction: TextInputAction.done,
                       onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _submit(),
-                      decoration: const InputDecoration(labelText: 'Cash counted', prefixText: 'PKR '),
+                      decoration: const InputDecoration(
+                        labelText: 'Cash counted in drawer',
+                        hintText: 'Count physical cash and enter amount',
+                        prefixText: 'PKR ',
+                      ),
                     ),
                     if (counted != null) ...[
                       const SizedBox(height: ViolaSpace.s8),

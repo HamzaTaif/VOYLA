@@ -42,8 +42,13 @@ String _statusLabel(String s) => switch (s) {
 String _reasonOf(Map<String, dynamic> r) {
   final msg = (r['response_message'] ?? '').toString().trim();
   final http = r['http_status'];
-  if (msg.isNotEmpty) return http == null ? msg : '$msg (code $http)';
-  if (http != null) return 'KPRA answered with code $http.';
+  if (msg.isNotEmpty) return msg;
+  if (http != null) {
+    final code = toInt(http);
+    if (code >= 500) return 'KPRA servers are temporarily unavailable. Please retry.';
+    if (code == 401 || code == 403) return 'KPRA rejected the POS ID or API key. Check Settings → KPRA.';
+    return 'KPRA did not accept the request. Check settings and retry.';
+  }
   return 'No reason was returned. Check the connection and retry.';
 }
 
@@ -267,6 +272,10 @@ class _KpraScreenState extends State<KpraScreen> {
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
+        showDragHandle: true,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(ViolaRadius.lg)),
+        ),
         builder: (_) => detail,
       );
     } else {
@@ -483,7 +492,7 @@ class _KpraScreenState extends State<KpraScreen> {
       final n = toInt(r['attempt_count']);
       final next = formatDateTimePkt(r['next_retry_at']);
       if (n == 0) return 'Waiting to be sent.';
-      return 'Attempt $n did not finish. Next automatic retry ${next.isEmpty ? 'soon' : next}.';
+      return 'Tried $n ${n == 1 ? 'time' : 'times'}; next automatic retry ${next.isEmpty ? 'soon' : next}.';
     }
     final tx = r['kpra_transaction_id'] ?? r['kpra_credit_note_id'];
     return tx == null ? 'Accepted by KPRA.' : 'Accepted by KPRA. Reference $tx.';
@@ -492,11 +501,11 @@ class _KpraScreenState extends State<KpraScreen> {
   Widget _retryButton(String key, bool failed, VoidCallback onTap) {
     final busy = _retrying.contains(key);
     return OutlinedButton.icon(
-      onPressed: busy ? null : onTap,
+      onPressed: (busy || _bulkRetrying) ? null : onTap,
       icon: busy
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.refresh_outlined, size: 18),
-      label: Text(failed ? 'Retry' : 'Retry now'),
+      label: Text(failed ? 'Retry' : 'Send now'),
     );
   }
 
@@ -559,11 +568,18 @@ class _KpraScreenState extends State<KpraScreen> {
             flex: 4,
             child: Text(_detailLine(inv), style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
           ),
+          const SizedBox(width: ViolaSpace.s12),
           SizedBox(
             width: 136,
-            child: canRetryRow
-                ? Align(alignment: Alignment.topRight, child: _retryButton('i${inv['id']}', st == 'failed', () => _retryInvoice(inv)))
-                : null,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (canRetryRow)
+                  Flexible(child: _retryButton('i${inv['id']}', st == 'failed', () => _retryInvoice(inv))),
+                const SizedBox(width: ViolaSpace.s4),
+                const Icon(Icons.chevron_right_outlined, size: 18, color: ViolaColors.muted),
+              ],
+            ),
           ),
         ],
       );
@@ -643,6 +659,7 @@ class _KpraScreenState extends State<KpraScreen> {
             child: Padding(padding: const EdgeInsets.only(left: ViolaSpace.s16), child: _statusCell(cn, simulated: simulated)),
           ),
           Expanded(flex: 4, child: Text(detail, style: ViolaType.body14.copyWith(color: ViolaColors.muted))),
+          const SizedBox(width: ViolaSpace.s12),
           SizedBox(
             width: 136,
             child: canRetryRow
@@ -712,13 +729,18 @@ class _InvoiceDetailState extends State<_InvoiceDetail> {
       if (!mounted) return;
       setState(() {
         _retrying = false;
-        _message = 'Retry failed. $e';
+        _message = 'Retry failed. ${friendlyError(e)}';
         _messageIsError = true;
       });
     }
   }
 
-  String _paymentMode(dynamic v) => toInt(v) == 2 ? 'Card' : 'Cash';
+  String _paymentMode(dynamic v) {
+    final s = (v ?? '').toString().toLowerCase().trim();
+    if (s == '2' || s == 'card') return 'Card';
+    if (s == '1' || s == 'cash') return 'Cash';
+    return prettyCode(s);
+  }
 
   Widget _field(String label, String value) {
     return Padding(
@@ -861,6 +883,28 @@ class _InvoiceDetailState extends State<_InvoiceDetail> {
                 const SizedBox(height: ViolaSpace.s8),
                 if (url.isEmpty)
                   Text('No verification link was created for this invoice.', style: ViolaType.body14.copyWith(color: ViolaColors.muted))
+                else if (isPhoneWidth(context))
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(ViolaSpace.s8),
+                        color: Colors.white,
+                        child: QrImageView(data: url, size: 144, padding: EdgeInsets.zero),
+                      ),
+                      const SizedBox(height: ViolaSpace.s12),
+                      SelectableText(url, style: ViolaType.caption12, textAlign: TextAlign.center),
+                      const SizedBox(height: ViolaSpace.s8),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: url));
+                          if (context.mounted) showToast(context, 'Link copied.');
+                        },
+                        icon: const Icon(Icons.copy_outlined, size: 18),
+                        label: const Text('Copy link'),
+                      ),
+                    ],
+                  )
                 else
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -899,7 +943,8 @@ class _InvoiceDetailState extends State<_InvoiceDetail> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        SizedBox(width: 112, child: Text(time, style: ViolaType.caption12)),
+                        SizedBox(width: 120, child: Text(time, style: ViolaType.caption12)),
+                        const SizedBox(width: ViolaSpace.s12),
                         Expanded(child: Text(text, style: ViolaType.body14)),
                       ],
                     ),

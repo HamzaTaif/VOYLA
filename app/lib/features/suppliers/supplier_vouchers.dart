@@ -190,6 +190,18 @@ class _PurchaseVoucherViewState extends State<PurchaseVoucherView> {
   }
 
   Future<void> _receive() async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Receive stock into inventory?'),
+        content: const Text('All line items on this invoice will be added to stock.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Receive stock')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
     setState(() {
       _busy = true;
       _actionError = null;
@@ -200,7 +212,7 @@ class _PurchaseVoucherViewState extends State<PurchaseVoucherView> {
     setState(() {
       _busy = false;
       if (err != null) {
-        _actionError = err;
+        _actionError = friendlyError(err);
       } else {
         _actionNote = 'Stock received into inventory.';
       }
@@ -565,7 +577,12 @@ class _RecordPaymentViewState extends State<_RecordPaymentView> {
       return;
     }
     if (paisa <= 0 || paisa > _balance) {
-      setState(() => _error = 'Enter an amount between PKR 1 and ${formatPkr(_balance, showDecimals: _balance % 100 != 0)} (the invoice balance).');
+      final minLabel = _balance < 100 ? 'PKR 0.01' : 'PKR 1';
+      setState(() => _error = 'Enter an amount between $minLabel and ${formatPkr(_balance, showDecimals: _balance % 100 != 0)} (the invoice balance).');
+      return;
+    }
+    if (_accounts.isNotEmpty && _accountId == null) {
+      setState(() => _error = 'Choose the account you paid from.');
       return;
     }
     setState(() {
@@ -576,7 +593,7 @@ class _RecordPaymentViewState extends State<_RecordPaymentView> {
       await widget.state.api.post('/api/supplier-payments', {
         'branch_id': widget.state.activeBranchId,
         'supplier_id': widget.invoice['supplier_id'],
-        'payment_account_id': _accountId ?? 1,
+        if (_accountId != null) 'payment_account_id': _accountId,
         'payment_method': _method,
         'reference_no': _ref.text.trim(),
         'idempotency_key': _idempotencyKey,
@@ -590,7 +607,7 @@ class _RecordPaymentViewState extends State<_RecordPaymentView> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = e.toString();
+          _error = friendlyError(e);
         });
       }
     }
@@ -654,7 +671,7 @@ class _RecordPaymentViewState extends State<_RecordPaymentView> {
                 for (final a in _accounts)
                   DropdownMenuItem(
                     value: toInt(a['id']),
-                    child: Text('${a['name']} (${a['code']})', overflow: TextOverflow.ellipsis),
+                    child: Text('${a['name']}', overflow: TextOverflow.ellipsis),
                   ),
               ],
               onChanged: _saving ? null : (v) => setState(() => _accountId = v),

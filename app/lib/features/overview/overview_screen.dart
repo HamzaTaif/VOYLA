@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/format/labels.dart';
@@ -26,6 +27,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
   String? _error;
   int? _selected;
   int _lastTick = 0;
+  int _lastBranchId = 0;
+  Timer? _tickDebounce;
 
   ViolaAppState get s => widget.state;
 
@@ -33,15 +36,43 @@ class _OverviewScreenState extends State<OverviewScreen> {
   void initState() {
     super.initState();
     _lastTick = s.realtimeTick;
+    _lastBranchId = s.activeBranchId;
+    s.addListener(_onAppState);
     _load();
+  }
+
+  @override
+  void dispose() {
+    _tickDebounce?.cancel();
+    s.removeListener(_onAppState);
+    super.dispose();
   }
 
   @override
   void didUpdateWidget(covariant OverviewScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.removeListener(_onAppState);
+      widget.state.addListener(_onAppState);
+    }
+    _onAppState();
+  }
+
+  void _onAppState() {
+    if (!mounted) return;
+    if (s.activeBranchId != _lastBranchId) {
+      _lastBranchId = s.activeBranchId;
+      _lastTick = s.realtimeTick;
+      _tickDebounce?.cancel();
+      _load(silent: false);
+      return;
+    }
     if (s.realtimeTick != _lastTick) {
       _lastTick = s.realtimeTick;
-      _load(silent: true);
+      _tickDebounce?.cancel();
+      _tickDebounce = Timer(const Duration(milliseconds: 1200), () {
+        if (mounted) _load(silent: true);
+      });
     }
   }
 
@@ -53,7 +84,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
       });
     }
     try {
-      final res = await s.api.get('/api/reports/overview?${_range.query}');
+      final res = await s.api.get('/api/reports/overview?${_range.query}&branch_id=${s.activeBranchId}');
       if (!mounted) return;
       setState(() {
         _data = res;
@@ -61,7 +92,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
         _selected = silent ? _selected : _defaultSelection(res);
       });
     } catch (e) {
-      if (mounted && !silent) _error = e.toString();
+      if (mounted && !silent) _error = friendlyError(e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -101,8 +132,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
     if (idx == null || _data == null) return;
     final raw = ((_trend['points'] as List).cast<Map<String, dynamic>>())[idx];
     final q = _hourly
-        ? 'business_date=${raw['business_date']}&hour=${raw['hour']}'
-        : 'business_date=${raw['business_date']}';
+        ? 'business_date=${raw['business_date']}&hour=${raw['hour']}&branch_id=${s.activeBranchId}'
+        : 'business_date=${raw['business_date']}&branch_id=${s.activeBranchId}';
     final pt = _points(_data!)[idx];
     showBillsDialog(context, s, title: 'Bills: ${pt.detail}', query: q);
   }
@@ -137,7 +168,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
       return ListView(
         padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s16, gutter, ViolaSpace.s32),
         children: [
-          const PageHeader(title: 'Overview', subtitle: 'Sales figures are not part of your access.'),
+          const PageHeader(title: 'Overview', subtitle: 'Sales reports aren\'t enabled for your role.'),
           const SizedBox(height: ViolaSpace.s16),
           _QuickLinks(state: s),
         ],
@@ -167,15 +198,25 @@ class _OverviewScreenState extends State<OverviewScreen> {
               label: const Text('New sale'),
             )
           : null,
-      actions: phone ? const [] : [
-        OutlinedButton.icon(
-          onPressed: _loading ? null : () => _load(),
-          icon: _loading
-              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Icon(Icons.refresh_outlined, size: 20),
-          label: const Text('Refresh'),
-        ),
-      ],
+      actions: phone
+          ? [
+              IconButton(
+                tooltip: 'Refresh overview',
+                onPressed: _loading ? null : () => _load(),
+                icon: _loading
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh_outlined),
+              ),
+            ]
+          : [
+              OutlinedButton.icon(
+                onPressed: _loading ? null : () => _load(),
+                icon: _loading
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.refresh_outlined, size: 20),
+                label: const Text('Refresh'),
+              ),
+            ],
     );
 
     final rangeRow = Column(
@@ -288,7 +329,7 @@ class _OverviewScreenState extends State<OverviewScreen> {
                 const SizedBox(width: ViolaSpace.s8),
                 Expanded(
                   child: Text(
-                    'Demo data: $demoCount of the $bills bills in this period are seeded demo records, not real sales.',
+                    'Sample data: $demoCount of the $bills bills in this period are sample practice bills, not real sales.',
                     style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
                   ),
                 ),
@@ -375,20 +416,20 @@ class _StatsStrip extends StatelessWidget {
     required this.onDefinition,
   });
 
-  Widget _stat(String label, String value, {bool big = false, String? note}) => Column(
+  Widget _stat(String label, String value, {String? note}) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(label, style: ViolaType.body14Semi.copyWith(color: ViolaColors.muted)),
           const SizedBox(height: ViolaSpace.s4),
-          Text(value, style: big ? ViolaType.amount24() : ViolaType.amount24(), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(value, style: ViolaType.amount24(), maxLines: 1, overflow: TextOverflow.ellipsis),
           if (note != null) Text(note, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
         ],
       );
 
   @override
   Widget build(BuildContext context) {
-    final net = _stat('Net sales', netSales, big: true, note: refundNote);
+    final net = _stat('Net sales', netSales, note: refundNote);
     final billsW = _stat('Bills', bills);
     final avgW = _stat('Average bill', average);
     return ViolaPanel(
@@ -398,7 +439,11 @@ class _StatsStrip extends StatelessWidget {
           if (phone) ...[
             Text('Net sales', style: ViolaType.body14Semi.copyWith(color: ViolaColors.muted)),
             const SizedBox(height: ViolaSpace.s4),
-            Text(netSales, style: ViolaType.display32.copyWith(fontFeatures: ViolaType.tabular)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(netSales, style: ViolaType.display32.copyWith(fontFeatures: ViolaType.tabular)),
+            ),
             if (refundNote != null) Text(refundNote!, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
             const SizedBox(height: ViolaSpace.s12),
             const Divider(height: 1),
@@ -424,7 +469,11 @@ class _StatsStrip extends StatelessWidget {
             ),
           const SizedBox(height: ViolaSpace.s8),
           TextButton(
-            style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(48, 48), alignment: Alignment.centerLeft),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s8, vertical: ViolaSpace.s8),
+              minimumSize: const Size(48, 48),
+              alignment: Alignment.centerLeft,
+            ),
             onPressed: onDefinition,
             child: const Text('Net sales excludes sales tax. How is this worked out?'),
           ),
@@ -465,14 +514,16 @@ class _AttentionPanel extends StatelessWidget {
               children: [
                 for (var a = 0; a < alerts.length; a++) ...[
                   if (a > 0) const Divider(height: 1),
-                  _alertGroup(alerts[a]),
+                  _alertGroup(context, alerts[a]),
                 ],
               ],
             ),
     );
   }
 
-  Widget _alertGroup(Map<String, dynamic> alert) {
+  Widget _alertGroup(BuildContext context, Map<String, dynamic> alert) {
+    final phone = isPhoneWidth(context);
+    final subIndent = phone ? ViolaSpace.s24 : ViolaSpace.s48;
     final critical = alert['severity'] == 'critical';
     final color = critical ? ViolaColors.danger : ViolaColors.warning;
     final items = (alert['items'] as List? ?? []).cast<Map<String, dynamic>>();
@@ -512,7 +563,7 @@ class _AttentionPanel extends StatelessWidget {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 48),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(ViolaSpace.s48, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s4),
+                padding: EdgeInsets.fromLTRB(subIndent, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s4),
                 child: Row(
                   children: [
                     Expanded(
@@ -520,7 +571,7 @@ class _AttentionPanel extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(it['label'].toString(), style: ViolaType.body14, maxLines: 1, overflow: TextOverflow.ellipsis),
-                          Text(it['detail'].toString(), style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                          Text(it['detail'].toString(), maxLines: 2, overflow: TextOverflow.ellipsis, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
                         ],
                       ),
                     ),
@@ -539,7 +590,7 @@ class _AttentionPanel extends StatelessWidget {
           InkWell(
             onTap: () => onOpen((alert['target'] as Map).cast<String, dynamic>()),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(ViolaSpace.s48, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s12),
+              padding: EdgeInsets.fromLTRB(subIndent, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s12),
               child: Text('See all $total', style: ViolaType.body14Semi.copyWith(color: ViolaColors.primary)),
             ),
           ),
@@ -576,7 +627,7 @@ class _RecentRow extends StatelessWidget {
                         formatDateTimePkt(row['completed_at']),
                         type,
                         if (methods.isNotEmpty) methods,
-                        if (row['is_demo'] == true) 'Demo data',
+                        if (row['is_demo'] == true) 'Sample',
                       ].join(' • '),
                       style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
                       maxLines: 1,
@@ -616,7 +667,8 @@ class _QuickLinks extends StatelessWidget {
       title: 'Open',
       child: LayoutBuilder(
         builder: (context, c) {
-          final w = (c.maxWidth - ViolaSpace.s8) / 2;
+          final twoCol = c.maxWidth >= 320;
+          final w = twoCol ? (c.maxWidth - ViolaSpace.s8) / 2 : c.maxWidth;
           return Wrap(
             spacing: ViolaSpace.s8,
             runSpacing: ViolaSpace.s8,
@@ -625,10 +677,14 @@ class _QuickLinks extends StatelessWidget {
                 SizedBox(
                   width: w,
                   child: OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48), alignment: Alignment.centerLeft),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
+                      alignment: Alignment.centerLeft,
+                    ),
                     onPressed: () => state.openScreen(l.$1),
                     icon: Icon(l.$3, size: 20),
-                    label: Text(l.$2),
+                    label: Text(l.$2, maxLines: 1, overflow: TextOverflow.ellipsis),
                   ),
                 ),
             ],

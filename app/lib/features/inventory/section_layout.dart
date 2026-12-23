@@ -39,8 +39,11 @@ class SectionLayout extends StatelessWidget {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(
+              Container(
                 width: 208,
+                decoration: const BoxDecoration(
+                  border: Border(right: BorderSide(color: ViolaColors.border)),
+                ),
                 child: ListView(
                   padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s8, ViolaSpace.s8, ViolaSpace.s16),
                   children: [

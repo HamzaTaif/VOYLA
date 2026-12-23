@@ -262,10 +262,21 @@ class _SuppliersViewState extends State<SuppliersView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 400,
-                      child: ListView(
-                        controller: _listScroll,
-                        children: [_summary(400), const SizedBox(height: ViolaSpace.s16), _searchField(), const SizedBox(height: ViolaSpace.s12), _supplierList()],
+                      width: 340,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _summary(340),
+                          const SizedBox(height: ViolaSpace.s16),
+                          _searchField(),
+                          const SizedBox(height: ViolaSpace.s12),
+                          Expanded(
+                            child: ListView(
+                              controller: _listScroll,
+                              children: [_supplierList()],
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: ViolaSpace.s24),
@@ -468,62 +479,124 @@ class _SuppliersViewState extends State<SuppliersView> {
     final ntnCtrl = TextEditingController(text: supplier['ntn']?.toString() ?? '');
     final termsCtrl = TextEditingController(text: toInt(supplier['payment_terms_days'], 15).toString());
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Edit ${supplier['name']}'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Supplier name')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: contactCtrl, decoration: const InputDecoration(labelText: 'Contact person')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: ntnCtrl, decoration: const InputDecoration(labelText: 'NTN')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(
-                  controller: termsCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Payment terms (days)'),
-                ),
+    final ok = await showSupplierDialog<bool>(
+      context,
+      maxWidth: 480,
+      builder: (ctx, fullscreen) {
+        var saving = false;
+        String? error;
+        return StatefulBuilder(
+          builder: (ctx, setDlg) {
+            Future<void> save() async {
+              final name = nameCtrl.text.trim();
+              if (name.isEmpty) {
+                setDlg(() => error = 'Enter the supplier name.');
+                return;
+              }
+              final terms = int.tryParse(termsCtrl.text.trim());
+              if (terms == null || terms < 0 || terms > 365) {
+                setDlg(() => error = 'Payment terms must be between 0 and 365 days.');
+                return;
+              }
+              setDlg(() {
+                saving = true;
+                error = null;
+              });
+              try {
+                await state.api.put('/api/suppliers/${supplier['id']}', {
+                  'name': name,
+                  'contact_person': contactCtrl.text.trim(),
+                  'phone': phoneCtrl.text.trim(),
+                  'email': emailCtrl.text.trim(),
+                  'address': addrCtrl.text.trim(),
+                  'ntn': ntnCtrl.text.trim(),
+                  'payment_terms_days': terms,
+                });
+                await store.load();
+                await _loadLedger(toInt(supplier['id']));
+                if (ctx.mounted) Navigator.pop(ctx, true);
+              } catch (e) {
+                if (ctx.mounted) {
+                  setDlg(() {
+                    saving = false;
+                    error = friendlyError(e);
+                  });
+                }
+              }
+            }
+
+            return SupplierDialogFrame(
+              title: 'Edit ${supplier['name']}',
+              closeLabel: 'Cancel',
+              fullscreen: fullscreen,
+              message: error == null ? null : InlineMessage(error!, isError: true),
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: nameCtrl,
+                    enabled: !saving,
+                    autofocus: true,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'Supplier name'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: contactCtrl,
+                    enabled: !saving,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'Contact person (optional)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: phoneCtrl,
+                    enabled: !saving,
+                    keyboardType: TextInputType.phone,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'Phone (optional)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: emailCtrl,
+                    enabled: !saving,
+                    keyboardType: TextInputType.emailAddress,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'Email (optional)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: addrCtrl,
+                    enabled: !saving,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'Address (optional)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: ntnCtrl,
+                    enabled: !saving,
+                    textInputAction: TextInputAction.next,
+                    decoration: const InputDecoration(labelText: 'NTN (optional)'),
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: termsCtrl,
+                    enabled: !saving,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => save(),
+                    decoration: const InputDecoration(labelText: 'Payment terms (days)'),
+                  ),
+                ],
+              ),
+              actions: [
+                OutlinedButton(onPressed: saving ? null : () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                ElevatedButton(onPressed: saving ? null : save, child: Text(saving ? 'Saving…' : 'Save changes')),
               ],
-            ),
-          ),
-        ),
-        actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
-        ],
-      ),
+            );
+          },
+        );
+      },
     );
-    if (ok == true) {
-      try {
-        if (nameCtrl.text.trim().isEmpty) throw Exception('Supplier name is required.');
-        await state.api.put('/api/suppliers/${supplier['id']}', {
-          'name': nameCtrl.text.trim(),
-          'contact_person': contactCtrl.text.trim(),
-          'phone': phoneCtrl.text.trim(),
-          'email': emailCtrl.text.trim(),
-          'address': addrCtrl.text.trim(),
-          'ntn': ntnCtrl.text.trim(),
-          'payment_terms_days': int.tryParse(termsCtrl.text.trim()) ?? 15,
-        });
-        await store.load();
-        await _loadLedger(toInt(supplier['id']));
-        if (mounted) showToast(context, 'Supplier updated.');
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
     nameCtrl.dispose();
     contactCtrl.dispose();
     phoneCtrl.dispose();
@@ -531,6 +604,7 @@ class _SuppliersViewState extends State<SuppliersView> {
     addrCtrl.dispose();
     ntnCtrl.dispose();
     termsCtrl.dispose();
+    if (ok == true && mounted) showToast(context, 'Supplier updated.');
   }
 
   Future<void> _deleteSupplier(Map<String, dynamic> supplier) async {
@@ -541,7 +615,11 @@ class _SuppliersViewState extends State<SuppliersView> {
         content: const Text('Suppliers without invoices or payments can be deleted.'),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -554,7 +632,7 @@ class _SuppliersViewState extends State<SuppliersView> {
       }
       await store.load();
     } catch (e) {
-      if (mounted) showToast(context, e.toString(), isError: true);
+      if (mounted) showToast(context, friendlyError(e), isError: true);
     }
   }
 
@@ -711,7 +789,7 @@ class _SuppliersViewState extends State<SuppliersView> {
               spacing: ViolaSpace.s8,
               runSpacing: ViolaSpace.s8,
               children: [
-                for (final f in const [('all', 'All entries'), ('purchase', 'Purchases'), ('payment', 'Payments')])
+                for (final f in const [('all', 'All entries'), ('purchase', 'Purchases'), ('payment', 'Payments'), ('return', 'Returns')])
                   ChoiceChip(
                     label: Text(f.$2),
                     selected: _typeFilter == f.$1,
@@ -726,7 +804,7 @@ class _SuppliersViewState extends State<SuppliersView> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 SizedBox(
-                  width: 208,
+                  width: width < 480 ? double.infinity : 208,
                   child: DateField(
                     label: 'From date',
                     value: _from,
@@ -738,7 +816,7 @@ class _SuppliersViewState extends State<SuppliersView> {
                   ),
                 ),
                 SizedBox(
-                  width: 208,
+                  width: width < 480 ? double.infinity : 208,
                   child: DateField(
                     label: 'To date',
                     value: _to,
@@ -866,7 +944,7 @@ class _SuppliersViewState extends State<SuppliersView> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(date.isEmpty ? 'Opening' : formatDay(date), style: ViolaType.body14Semi),
-                              Text('${e['voucher_number']}'.replaceAll('OPENING', ''), style: ViolaType.caption12),
+                              Text((e['voucher_number'] ?? '').toString().replaceAll('OPENING', ''), style: ViolaType.caption12),
                             ],
                           ),
                         ),
@@ -952,7 +1030,7 @@ class _SuppliersViewState extends State<SuppliersView> {
                         Row(
                           children: [
                             Expanded(child: Text(date.isEmpty ? 'Opening balance' : formatDay(date), style: ViolaType.body14Bold)),
-                            Text('${e['voucher_number']}'.replaceAll('OPENING', ''), style: ViolaType.caption12),
+                            Text((e['voucher_number'] ?? '').toString().replaceAll('OPENING', ''), style: ViolaType.caption12),
                           ],
                         ),
                         const SizedBox(height: ViolaSpace.s4),

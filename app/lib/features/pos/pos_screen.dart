@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:viola_shared/viola_shared.dart';
@@ -53,6 +54,9 @@ class _PosScreenState extends State<PosScreen> {
   final Set<int> _checkoutTried = {};
 
   int _lastNavId = -1;
+  int _lastTick = 0;
+  int _lastBranchId = 0;
+  Timer? _tickDebounce;
   bool _wasTickerEnabled = false;
 
   DraftTicket get _ticket => _tickets[_activeTicketIdx];
@@ -61,7 +65,10 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void initState() {
     super.initState();
+    _lastTick = _state.realtimeTick;
+    _lastBranchId = _state.activeBranchId;
     _loadAll();
+    _state.addListener(_onAppState);
     _state.navRequest.addListener(_onNavRequest);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _onNavRequest();
@@ -83,11 +90,49 @@ class _PosScreenState extends State<PosScreen> {
 
   @override
   void dispose() {
+    _tickDebounce?.cancel();
+    _state.removeListener(_onAppState);
     _state.navRequest.removeListener(_onNavRequest);
     _searchCtrl.dispose();
     _searchFocus.dispose();
     _cartTick.dispose();
     super.dispose();
+  }
+
+  void _onAppState() {
+    if (!mounted) return;
+    if (_state.activeBranchId != _lastBranchId) {
+      _lastBranchId = _state.activeBranchId;
+      _lastTick = _state.realtimeTick;
+      _tickDebounce?.cancel();
+      _loadExtras();
+      return;
+    }
+    if (_state.realtimeTick != _lastTick) {
+      _lastTick = _state.realtimeTick;
+      final ev = _state.lastRealtimeEvent;
+      _tickDebounce?.cancel();
+      _tickDebounce = Timer(const Duration(milliseconds: 800), () {
+        if (!mounted) return;
+        if (ev == 'menu.updated') {
+          _loadMenu();
+        } else if (ev == 'order.created' ||
+            ev == 'order.updated' ||
+            ev == 'order.completed' ||
+            ev == 'order.refunded' ||
+            ev == 'qr_order.new' ||
+            ev == 'qr_order.accepted' ||
+            ev == 'tables.updated' ||
+            ev == 'shift.updated' ||
+            ev == 'customers.updated' ||
+            ev == 'kitchen.status_changed') {
+          _loadExtras();
+        } else {
+          _loadAll();
+        }
+      });
+    }
+    setState(() {});
   }
 
   // ---------------------------------------------------------------------
@@ -149,7 +194,7 @@ class _PosScreenState extends State<PosScreen> {
         final res = await _state.api.get('/api/orders/$orderId');
         order = res['order'] as Map<String, dynamic>?;
       } catch (e) {
-        if (mounted) showToast(context, 'Could not load order #$orderId: $e', isError: true);
+        if (mounted) showToast(context, 'Could not load order #$orderId: ${friendlyError(e)}', isError: true);
         return;
       }
     }
@@ -206,7 +251,7 @@ class _PosScreenState extends State<PosScreen> {
       if (!mounted) return;
       _applyMenu(menu, stale: stale);
     } catch (e) {
-      if (cached == null) _menuError = e.toString();
+      if (cached == null) _menuError = friendlyError(e);
     } finally {
       if (mounted) setState(() => _menuLoading = false);
     }
@@ -239,7 +284,7 @@ class _PosScreenState extends State<PosScreen> {
           _orders = await list('/api/orders', 'orders');
           _ordersError = null;
         } catch (e) {
-          _ordersError = e.toString();
+          _ordersError = friendlyError(e);
         }
       }(),
       () async {
@@ -247,7 +292,7 @@ class _PosScreenState extends State<PosScreen> {
           _shifts = await list('/api/shifts', 'shifts');
           _shiftsError = null;
         } catch (e) {
-          _shiftsError = e.toString();
+          _shiftsError = friendlyError(e);
         }
       }(),
     ]);
@@ -291,10 +336,10 @@ class _PosScreenState extends State<PosScreen> {
     });
   }
 
-  Future<void> _onTapMenuItem(Map<String, dynamic> item) async {
+  Future<bool> _onTapMenuItem(Map<String, dynamic> item) async {
     if (item['is_sold_out'] == true) {
       showToast(context, '${item['name']} is sold out.', isError: true);
-      return;
+      return false;
     }
     final variants = (item['variants'] as List<dynamic>? ?? []);
     final modifiers = (item['modifiers'] as List<dynamic>? ?? []);
@@ -304,11 +349,12 @@ class _PosScreenState extends State<PosScreen> {
         itemName: item['name'].toString(),
         unitPricePaisa: toInt(item['base_price_paisa']),
       ));
-      return;
+      return true;
     }
     final line = await showItemOptionsDialog(context, item);
     if (line != null) _addLine(line);
     if (mounted && !isPhoneWidth(context)) _searchFocus.requestFocus();
+    return line != null;
   }
 
   List<Map<String, dynamic>> get _filteredItems {
@@ -327,10 +373,12 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
     final top = list.where((i) => i['is_sold_out'] != true).firstOrNull ?? list.first;
-    await _onTapMenuItem(top);
+    final added = await _onTapMenuItem(top);
     if (!mounted) return;
-    _searchCtrl.clear();
-    setState(() {});
+    if (added) {
+      _searchCtrl.clear();
+      setState(() {});
+    }
     _searchFocus.requestFocus();
   }
 
@@ -360,17 +408,47 @@ class _PosScreenState extends State<PosScreen> {
     });
   }
 
+  Future<void> _confirmClearOrDiscard(DraftTicket t, {required bool discard}) async {
+    if (t.lines.isNotEmpty || t.customerName.isNotEmpty || t.promoCode.isNotEmpty || t.discountPaisa > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(discard ? 'Discard ${t.label}?' : 'Clear cart?'),
+          content: Text(
+            discard
+                ? 'This closes ${t.label} and removes all ${t.itemCount} item(s) in it.'
+                : 'Remove all ${t.itemCount} item(s) and reset this order?',
+          ),
+          actions: [
+            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep order')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(discard ? 'Discard' : 'Clear cart'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    if (discard) {
+      _discardTicket();
+    } else {
+      _resetTicket(t);
+    }
+  }
+
   String _orderSummary(DraftTicket t) {
     final parts = <String>[
       kOrderTypeLabels[t.orderType] ?? prettyCode(t.orderType),
-      kOrderSourceLabels[t.orderSource] ?? prettyCode(t.orderSource),
-      if (t.orderType == 'dine_in') (t.tableLabel.isNotEmpty ? 'Table ${t.tableLabel}' : 'No table yet'),
+      if (t.orderSource != 'counter') kOrderSourceLabels[t.orderSource] ?? prettyCode(t.orderSource),
+      if (t.orderType == 'dine_in') (t.tableLabel.isNotEmpty ? 'Table ${t.tableLabel}' : 'Choose table'),
       if (t.customerName.isNotEmpty) t.customerName,
       if (t.promoCode.isNotEmpty) 'Promo ${t.promoCode}',
       if (t.discountPaisa > 0) 'Discount ${formatPkr(t.discountPaisa)}',
-      if (t.redeemLoyaltyPoints > 0) '${t.redeemLoyaltyPoints} points redeemed',
+      if (t.redeemLoyaltyPoints > 0) '${t.redeemLoyaltyPoints} pts redeemed',
     ];
-    return parts.join('  -  ');
+    return parts.join(' • ');
   }
 
   Future<void> _editOrderDetails() async {
@@ -440,7 +518,7 @@ class _PosScreenState extends State<PosScreen> {
       _resetTicket(t);
       await _loadExtras();
     } catch (e) {
-      if (mounted) showToast(context, 'Order not saved. The cart is unchanged. $e', isError: true);
+      if (mounted) showToast(context, 'Order not saved. The cart is unchanged. ${friendlyError(e)}', isError: true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -456,7 +534,7 @@ class _PosScreenState extends State<PosScreen> {
     final total = existingOrder != null ? toInt(existingOrder['total_paisa']) : _totalPaisa;
     final summary = existingOrder != null
         ? 'Bill ${existingOrder['order_number']}'
-        : '${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}  -  ${_orderSummary(t)}';
+        : '${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'} • ${_orderSummary(t)}';
 
     final outcome = await showDialog<PayOutcome>(
       context: context,
@@ -598,7 +676,7 @@ class _PosScreenState extends State<PosScreen> {
       if (mounted) showToast(context, '${o['order_number']} is open again.');
       await _loadExtras();
     } catch (e) {
-      if (mounted) showToast(context, 'Could not resume ${o['order_number']}. $e', isError: true);
+      if (mounted) showToast(context, 'Could not resume ${o['order_number']}: ${friendlyError(e)}', isError: true);
     }
   }
 
@@ -676,17 +754,17 @@ class _PosScreenState extends State<PosScreen> {
           segments: [
             ButtonSegment(
               value: _Section.sell,
-              label: const Text('Sell'),
+              label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Sell', maxLines: 1)),
               icon: phone ? null : const Icon(Icons.point_of_sale_outlined),
             ),
             ButtonSegment(
               value: _Section.orders,
-              label: Text(_orders.isEmpty ? 'Orders' : 'Orders (${_orders.length})'),
+              label: FittedBox(fit: BoxFit.scaleDown, child: Text(_orders.isEmpty ? 'Orders' : 'Orders (${_orders.length})', maxLines: 1)),
               icon: phone ? null : const Icon(Icons.receipt_long_outlined),
             ),
             ButtonSegment(
               value: _Section.shift,
-              label: const Text('Shift'),
+              label: const FittedBox(fit: BoxFit.scaleDown, child: Text('Shift', maxLines: 1)),
               icon: phone ? null : const Icon(Icons.lock_clock_outlined),
             ),
           ],
@@ -838,7 +916,7 @@ class _PosScreenState extends State<PosScreen> {
               child: _buildMenuPanel(wide: false),
             ),
           ),
-          if (_ticket.lines.isNotEmpty) _buildCartBar(),
+          _buildCartBar(),
         ],
       );
     });
@@ -860,7 +938,7 @@ class _PosScreenState extends State<PosScreen> {
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _addTopMatch(),
                 decoration: InputDecoration(
-                  hintText: wide ? 'Search menu, press Enter to add the first match  (/ or Ctrl+K)' : 'Search menu',
+                  hintText: wide ? 'Search menu (Enter adds top match)' : 'Search menu',
                   prefixIcon: const Icon(Icons.search_outlined),
                   suffixIcon: _searchCtrl.text.isEmpty
                       ? null
@@ -938,7 +1016,7 @@ class _PosScreenState extends State<PosScreen> {
                           padding: const EdgeInsets.only(bottom: ViolaSpace.s16),
                           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: 280,
-                            mainAxisExtent: 72,
+                            mainAxisExtent: 78,
                             crossAxisSpacing: ViolaSpace.s8,
                             mainAxisSpacing: ViolaSpace.s8,
                           ),
@@ -1016,6 +1094,7 @@ class _PosScreenState extends State<PosScreen> {
 
   Widget _buildCartBar() {
     final t = _ticket;
+    final empty = t.lines.isEmpty;
     return Container(
       padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s8, ViolaSpace.s16, ViolaSpace.s8),
       decoration: const BoxDecoration(
@@ -1029,16 +1108,30 @@ class _PosScreenState extends State<PosScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}', style: ViolaType.caption12Semi),
-                Text(formatPkr(_totalPaisa), style: ViolaType.amount16()),
+                Text(
+                  empty ? '${t.label} • Empty cart' : '${t.label} • ${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}',
+                  style: ViolaType.caption12Semi,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(empty ? 'Tap items or set details' : formatPkr(_totalPaisa),
+                    style: empty ? ViolaType.body14.copyWith(color: ViolaColors.muted) : ViolaType.amount16()),
               ],
             ),
           ),
+          const SizedBox(width: ViolaSpace.s8),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12)),
+            onPressed: _newOrder,
+            icon: const Icon(Icons.add_outlined, size: 18),
+            label: const Text('New'),
+          ),
+          const SizedBox(width: ViolaSpace.s8),
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(minimumSize: const Size(48, 48)),
             onPressed: _openCartSheet,
             icon: const Icon(Icons.shopping_bag_outlined, size: 18),
-            label: const Text('View cart'),
+            label: Text(empty ? 'Cart' : 'View cart'),
           ),
         ],
       ),
@@ -1084,6 +1177,7 @@ class _PosScreenState extends State<PosScreen> {
   Widget _buildCart({bool inSheet = false}) {
     final t = _ticket;
     final empty = t.lines.isEmpty;
+    final phone = isPhoneWidth(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1093,8 +1187,8 @@ class _PosScreenState extends State<PosScreen> {
             children: [
               Expanded(
                 child: inSheet
-                    ? Text('${t.label}  -  ${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}', style: ViolaType.body14Semi)
-                    : Text('Cart  -  ${t.label}', style: ViolaType.body16Bold),
+                    ? Text('${t.label} • ${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'}', style: ViolaType.body14Semi)
+                    : Text('Cart • ${t.label}', style: ViolaType.body16Bold),
               ),
               PopupMenuButton<String>(
                 tooltip: 'More order actions',
@@ -1108,15 +1202,15 @@ class _PosScreenState extends State<PosScreen> {
                     case 'new':
                       _newOrder();
                     case 'clear':
-                      _resetTicket(t);
+                      _confirmClearOrDiscard(t, discard: false);
                     case 'discard':
-                      _discardTicket();
+                      _confirmClearOrDiscard(t, discard: true);
                   }
                 },
                 itemBuilder: (_) => [
-                  PopupMenuItem(value: 'hold', enabled: !empty && !_saving, child: const Text('Hold order for later (F8)')),
+                  PopupMenuItem(value: 'hold', enabled: !empty && !_saving, child: Text(phone ? 'Hold order for later' : 'Hold order for later (F8)')),
                   PopupMenuItem(value: 'kitchen', enabled: !empty && !_saving, child: const Text('Send to kitchen, pay later')),
-                  const PopupMenuItem(value: 'new', child: Text('Start another order (Ctrl+N)')),
+                  PopupMenuItem(value: 'new', child: Text(phone ? 'Start another order' : 'Start another order (Ctrl+N)')),
                   PopupMenuItem(value: 'clear', enabled: !empty, child: const Text('Clear cart')),
                   if (_tickets.length > 1) const PopupMenuItem(value: 'discard', child: Text('Discard this order')),
                 ],
@@ -1141,6 +1235,27 @@ class _PosScreenState extends State<PosScreen> {
             ),
           ),
         Padding(
+          padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s8),
+          child: Wrap(
+            spacing: ViolaSpace.s8,
+            runSpacing: ViolaSpace.s8,
+            children: [
+              for (final ot in OrderType.values)
+                ChoiceChip(
+                  label: Text(ot.label),
+                  selected: t.orderType == ot.code,
+                  onSelected: (_) => _mutate(() {
+                    t.orderType = ot.code;
+                    if (ot != OrderType.dineIn) {
+                      t.tableId = null;
+                      t.tableLabel = '';
+                    }
+                  }),
+                ),
+            ],
+          ),
+        ),
+        Padding(
           padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, 0, ViolaSpace.s16, ViolaSpace.s8),
           child: Row(
             children: [
@@ -1151,7 +1266,7 @@ class _PosScreenState extends State<PosScreen> {
               OutlinedButton.icon(
                 onPressed: _editOrderDetails,
                 icon: const Icon(Icons.tune_outlined, size: 18),
-                label: const Text('Order details'),
+                label: const Text('Details'),
               ),
             ],
           ),
@@ -1198,8 +1313,28 @@ class _PosScreenState extends State<PosScreen> {
                 ],
               ),
               const SizedBox(height: ViolaSpace.s12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: true),
+                      icon: const Icon(Icons.pause_circle_outline, size: 18),
+                      label: const Text('Hold'),
+                    ),
+                  ),
+                  const SizedBox(width: ViolaSpace.s8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: false),
+                      icon: const Icon(Icons.soup_kitchen_outlined, size: 18),
+                      label: const Text('Kitchen'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: ViolaSpace.s8),
               Tooltip(
-                message: 'Pay (F9)',
+                message: phone ? 'Take payment' : 'Pay (F9)',
                 child: ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(56), textStyle: ViolaType.body16Bold),
                   onPressed: empty || _saving ? null : () => _startPayment(),
@@ -1236,14 +1371,20 @@ class _PosScreenState extends State<PosScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(l.displayName, style: ViolaType.body14Bold),
-                        if (l.detailLine.isNotEmpty) Text(l.detailLine, style: ViolaType.caption12),
+                        if (l.detailLine.isNotEmpty)
+                          Text(l.detailLine, style: ViolaType.caption12)
+                        else
+                          Text(
+                            'Tap to add note or guest',
+                            style: ViolaType.caption12.copyWith(color: ViolaColors.subtle),
+                          ),
                       ],
                     ),
                   ),
                   const SizedBox(width: ViolaSpace.s8),
                   SizedBox(
-                    width: 96,
-                    child: Text(formatPkr(l.lineTotalPaisa), textAlign: TextAlign.right, style: ViolaType.amount14()),
+                    width: 108,
+                    child: Text(formatPkr(l.lineTotalPaisa), textAlign: TextAlign.right, maxLines: 1, style: ViolaType.amount14()),
                   ),
                 ],
               ),

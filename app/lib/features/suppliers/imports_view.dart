@@ -831,7 +831,7 @@ class ImportFlowPanelState extends State<ImportFlowPanel> {
               ),
             ] else ...[
               const SizedBox(height: ViolaSpace.s12),
-              const Text('No file chosen yet. Use Import file at the top or Choose file here.', style: ViolaType.body14),
+              const Text('Select your spreadsheet above, or download a sample template to fill in.', style: ViolaType.body14),
             ],
             if (_templateNote != null) ...[
               const SizedBox(height: ViolaSpace.s12),
@@ -870,11 +870,11 @@ class ImportFlowPanelState extends State<ImportFlowPanel> {
                   width: 288,
                   child: DropdownButtonFormField<String>(
                     key: ValueKey('map-${f.key}-${_mapSel[f.key]}'),
-                    initialValue: _mapSel[f.key],
+                    initialValue: !f.required && _mapSel[f.key] == null ? '' : _mapSel[f.key],
                     isExpanded: true,
                     decoration: InputDecoration(
                       labelText: f.required ? f.label : '${f.label} (optional)',
-                      helperText: 'Template column: ${f.key}',
+                      helperText: 'Template header: ${f.key}',
                       errorText: f.required && _mapSel[f.key] == null ? 'Choose a column' : null,
                     ),
                     items: [

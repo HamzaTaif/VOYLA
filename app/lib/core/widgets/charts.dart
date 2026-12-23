@@ -128,8 +128,8 @@ class BarChart extends StatelessWidget {
             children: [
               IconButton(
                 tooltip: 'Previous',
-                onPressed: selectedIndex != null && selectedIndex! > 0
-                    ? () => onSelect(selectedIndex! - 1)
+                onPressed: points.isNotEmpty && (selectedIndex == null || selectedIndex! > 0)
+                    ? () => onSelect(selectedIndex == null ? points.length - 1 : selectedIndex! - 1)
                     : null,
                 icon: const Icon(Icons.chevron_left_outlined),
               ),
@@ -173,10 +173,9 @@ class BarChart extends StatelessWidget {
               ),
               IconButton(
                 tooltip: 'Next',
-                onPressed:
-                    selectedIndex != null && selectedIndex! < points.length - 1
-                        ? () => onSelect(selectedIndex! + 1)
-                        : null,
+                onPressed: points.isNotEmpty && (selectedIndex == null || selectedIndex! < points.length - 1)
+                    ? () => onSelect(selectedIndex == null ? 0 : selectedIndex! + 1)
+                    : null,
                 icon: const Icon(Icons.chevron_right_outlined),
               ),
             ],
@@ -342,6 +341,7 @@ class HorizontalBars extends StatelessWidget {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis),
                                 ),
+                                const SizedBox(width: ViolaSpace.s8),
                                 Text(rows[i].valueLabel,
                                     style: ViolaType.amount14()),
                                 if (rows[i].onTap != null)
@@ -379,7 +379,7 @@ class HorizontalBars extends StatelessWidget {
                             Expanded(child: _bar(rows[i], maxV)),
                             const SizedBox(width: ViolaSpace.s12),
                             SizedBox(
-                              width: 112,
+                              width: 124,
                               child: Text(rows[i].valueLabel,
                                   textAlign: TextAlign.right,
                                   style: ViolaType.amount14()),
@@ -457,38 +457,48 @@ class HourHeatmap extends StatelessWidget {
         if (c.net > maxNet) maxNet = c.net;
       }
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            const SizedBox(
-                width: 96, child: Text('Date', style: ViolaType.caption12Semi)),
-            for (final h in hours)
-              Expanded(
-                child: Center(
-                    child: Text(
-                        hours.length > 14
-                            ? '${h % 12 == 0 ? 12 : h % 12}${h >= 12 ? 'p' : 'a'}'
-                            : formatHourShort(h).replaceAll(' ', ''),
-                        style: ViolaType.caption12Semi)),
-              ),
-          ],
-        ),
-        const SizedBox(height: ViolaSpace.s4),
-        for (final date in dates)
-          Row(
-            children: [
-              SizedBox(
-                  width: 96,
-                  child:
-                      Text(formatDayShort(date), style: ViolaType.body14Semi)),
-              for (final h in hours)
-                Expanded(
-                    child: _cell(context, date, h, cells[date]?[h], maxNet)),
-            ],
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const dateWidth = 96.0;
+        const minCellWidth = 44.0;
+        final neededWidth = dateWidth + hours.length * minCellWidth;
+        final totalWidth = neededWidth > constraints.maxWidth ? neededWidth : constraints.maxWidth;
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: totalWidth,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const SizedBox(width: dateWidth, child: Text('Date', style: ViolaType.caption12Semi)),
+                    for (final h in hours)
+                      Expanded(
+                        child: Center(
+                          child: Text(
+                            hours.length > 14
+                                ? '${h % 12 == 0 ? 12 : h % 12}${h >= 12 ? 'p' : 'a'}'
+                                : formatHourShort(h).replaceAll(' ', ''),
+                            style: ViolaType.caption12Semi,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: ViolaSpace.s4),
+                for (final date in dates)
+                  Row(
+                    children: [
+                      SizedBox(width: dateWidth, child: Text(formatDayShort(date), style: ViolaType.body14Semi)),
+                      for (final h in hours) Expanded(child: _cell(context, date, h, cells[date]?[h], maxNet)),
+                    ],
+                  ),
+              ],
+            ),
           ),
-      ],
+        );
+      },
     );
   }
 

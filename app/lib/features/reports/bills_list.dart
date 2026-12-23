@@ -20,7 +20,7 @@ Future<void> showBillsDialog(
   return showDialog<void>(
     context: context,
     builder: (ctx) => phone
-        ? Dialog.fullscreen(child: body)
+        ? Dialog.fullscreen(child: SafeArea(child: body))
         : Dialog(
             insetPadding: const EdgeInsets.all(ViolaSpace.s24),
             child: ConstrainedBox(
@@ -62,7 +62,7 @@ class _BillsBodyState extends State<_BillsBody> {
       final res = await widget.state.api.get('/api/reports/orders?${widget.query}');
       _rows = (res['orders'] as List? ?? []).cast<Map<String, dynamic>>();
     } catch (e) {
-      _error = e.toString();
+      _error = friendlyError(e);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -146,12 +146,12 @@ class _BillRow extends StatelessWidget {
     final number = (row['invoice_number'] ?? row['order_number']).toString();
     final methods = (row['payment_methods'] ?? '').toString().split(',').where((e) => e.isNotEmpty).map(prettyCode).join(', ');
     final refunded = toInt(row['refunded_paisa']);
-    final type = OrderType.fromCode(row['order_type'].toString()).label;
+    final type = OrderType.fromCode((row['order_type'] ?? 'takeaway').toString()).label;
     final parts = [
       '${formatDay(row['business_date'])}, ${formatTimePkt(row['completed_at'])}',
       type,
       if (methods.isNotEmpty) methods,
-      if (row['is_demo'] == true) 'Demo data',
+      if (row['is_demo'] == true) 'Sample',
     ];
     return InkWell(
       onTap: onOpen,

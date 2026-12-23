@@ -71,7 +71,7 @@ class _PosOrdersViewState extends State<PosOrdersView> {
     }
     final q = _search.text.trim().toLowerCase();
     if (q.isEmpty) return true;
-    return [o['order_number'], o['invoice_number'], o['customer_name'], o['table_number']]
+    return [o['order_number'], o['invoice_number'], o['customer_name'], o['customer_phone'], o['table_number']]
         .any((v) => (v ?? '').toString().toLowerCase().contains(q));
   }
 
@@ -97,7 +97,7 @@ class _PosOrdersViewState extends State<PosOrdersView> {
                 controller: _search,
                 onChanged: (_) => setState(() {}),
                 decoration: InputDecoration(
-                  hintText: 'Find a bill by number, name or table',
+                  hintText: 'Find a bill by number, customer, phone or table',
                   prefixIcon: const Icon(Icons.search_outlined),
                   suffixIcon: _search.text.isEmpty
                       ? null
@@ -154,6 +154,66 @@ class _PosOrdersViewState extends State<PosOrdersView> {
     );
   }
 
+  Future<void> _showOrderDetails(Map<String, dynamic> o) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final items = (o['items'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+        return PosDialogShell(
+          title: 'Bill ${o['order_number']}',
+          titleTrailing: _statusLabel((o['status'] ?? '').toString()),
+          actions: [
+            ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                [
+                  kOrderTypeLabels[o['order_type']] ?? prettyCode(o['order_type']),
+                  if (o['table_number'] != null) 'Table ${o['table_number']}',
+                  if ((o['customer_name'] ?? '').toString().isNotEmpty) o['customer_name'].toString(),
+                  if ((o['customer_phone'] ?? '').toString().isNotEmpty) o['customer_phone'].toString(),
+                  formatDateTimePkt(o['created_at']),
+                ].where((e) => e.isNotEmpty).join(' • '),
+                style: ViolaType.caption12,
+              ),
+              const SizedBox(height: ViolaSpace.s12),
+              if (items.isEmpty)
+                const Text('Tap Receipt or open from Tables to see full line breakdown.', style: ViolaType.body14)
+              else
+                for (final it in items)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${toInt(it['quantity'], 1)} × ${it['item_name'] ?? it['name'] ?? 'Item'}'
+                            '${(it['variant_name'] ?? '').toString().isNotEmpty ? ' (${it['variant_name']})' : ''}',
+                            style: ViolaType.body14,
+                          ),
+                        ),
+                        const SizedBox(width: ViolaSpace.s8),
+                        Text(formatPkr(it['line_total_paisa'] ?? it['unit_price_paisa']), style: ViolaType.amount14(bold: false)),
+                      ],
+                    ),
+                  ),
+              const Divider(),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text('Total', style: ViolaType.body14Bold),
+                  Text(formatPkr(o['total_paisa']), style: ViolaType.amount16()),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _orderCard(Map<String, dynamic> o) {
     final st = (o['status'] ?? '').toString();
     final canVoid = widget.state.hasPerm(Permissions.posVoidOrder);
@@ -163,89 +223,96 @@ class _PosOrdersViewState extends State<PosOrdersView> {
     final created = formatDateTimePkt(o['created_at']);
     final meta = <String>[
       kOrderTypeLabels[o['order_type']] ?? prettyCode(o['order_type']),
-      prettyCode(o['order_source']),
+      if (o['order_source'] != null && o['order_source'] != 'counter') prettyCode(o['order_source']),
       if (o['table_number'] != null) 'Table ${o['table_number']}',
       if ((o['customer_name'] ?? '').toString().isNotEmpty) o['customer_name'].toString(),
       if (created.isNotEmpty) created,
     ];
-    return Container(
-      padding: const EdgeInsets.all(ViolaSpace.s12),
-      decoration: BoxDecoration(
-        color: ViolaColors.surface,
-        borderRadius: BorderRadius.circular(ViolaRadius.md),
-        border: Border.all(color: ViolaColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Wrap(
-                  spacing: ViolaSpace.s8,
-                  runSpacing: ViolaSpace.s4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(o['order_number'].toString(), style: ViolaType.body16Bold),
-                    _statusLabel(st),
-                    if (o['kpra_status'] != null) Text('KPRA: ${prettyCode(o['kpra_status'])}', style: ViolaType.caption12Semi),
-                    if (o['is_demo'] == true) const Text('Demo data', style: ViolaType.caption12Semi),
-                  ],
+    return InkWell(
+      borderRadius: BorderRadius.circular(ViolaRadius.md),
+      onTap: () => isPaid ? widget.onReceipt(o) : _showOrderDetails(o),
+      child: Container(
+        padding: const EdgeInsets.all(ViolaSpace.s12),
+        decoration: BoxDecoration(
+          color: ViolaColors.surface,
+          borderRadius: BorderRadius.circular(ViolaRadius.md),
+          border: Border.all(color: ViolaColors.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: ViolaSpace.s8,
+                    runSpacing: ViolaSpace.s4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(o['order_number'].toString(), style: ViolaType.body16Bold),
+                      _statusLabel(st),
+                      if (o['kpra_status'] != null)
+                        o['kpra_status'].toString() == 'failed'
+                            ? StatusPill.fromStatus('kpra failed')
+                            : Text('KPRA: ${prettyCode(o['kpra_status'])}', style: ViolaType.caption12Semi),
+                      if (o['is_demo'] == true) StatusPill.fromStatus('sample'),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: ViolaSpace.s8),
-              Text(formatPkr(o['total_paisa']), style: ViolaType.amount16()),
-            ],
-          ),
-          const SizedBox(height: ViolaSpace.s4),
-          Text(meta.join('  -  '), style: ViolaType.caption12),
-          const SizedBox(height: ViolaSpace.s8),
-          Wrap(
-            spacing: ViolaSpace.s8,
-            runSpacing: ViolaSpace.s8,
-            children: [
-              if (isOpen)
-                ElevatedButton.icon(
-                  onPressed: () => widget.onPay(o),
-                  icon: const Icon(Icons.payments_outlined, size: 18),
-                  label: const Text('Take payment'),
-                ),
-              if (st == 'held')
-                OutlinedButton.icon(
-                  onPressed: () => widget.onResume(o),
-                  icon: const Icon(Icons.play_arrow_outlined, size: 18),
-                  label: const Text('Resume'),
-                ),
-              if (isOpen)
-                OutlinedButton.icon(
-                  onPressed: () => widget.onSplit(o),
-                  icon: const Icon(Icons.call_split_outlined, size: 18),
-                  label: const Text('Split bill'),
-                ),
-              if (isPaid || st == 'refunded' || st == 'voided')
-                OutlinedButton.icon(
-                  onPressed: () => widget.onReceipt(o),
-                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
-                  label: const Text('Receipt'),
-                ),
-              if ((isOpen || st == 'pending_review') && canVoid)
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(foregroundColor: ViolaColors.danger),
-                  onPressed: () => widget.onRefund(o),
-                  icon: const Icon(Icons.cancel_outlined, size: 18),
-                  label: const Text('Void'),
-                ),
-              if (isPaid && canRefund)
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(foregroundColor: ViolaColors.danger),
-                  onPressed: () => widget.onRefund(o),
-                  icon: const Icon(Icons.undo_outlined, size: 18),
-                  label: const Text('Refund or void'),
-                ),
-            ],
-          ),
-        ],
+                const SizedBox(width: ViolaSpace.s8),
+                Text(formatPkr(o['total_paisa']), style: ViolaType.amount16()),
+              ],
+            ),
+            const SizedBox(height: ViolaSpace.s4),
+            Text(meta.join(' • '), style: ViolaType.caption12),
+            const SizedBox(height: ViolaSpace.s8),
+            Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s8,
+              children: [
+                if (isOpen)
+                  ElevatedButton.icon(
+                    onPressed: () => widget.onPay(o),
+                    icon: const Icon(Icons.payments_outlined, size: 18),
+                    label: const Text('Take payment'),
+                  ),
+                if (st == 'held')
+                  OutlinedButton.icon(
+                    onPressed: () => widget.onResume(o),
+                    icon: const Icon(Icons.play_arrow_outlined, size: 18),
+                    label: const Text('Resume'),
+                  ),
+                if (isOpen)
+                  OutlinedButton.icon(
+                    onPressed: () => widget.onSplit(o),
+                    icon: const Icon(Icons.call_split_outlined, size: 18),
+                    label: const Text('Split bill'),
+                  ),
+                if (isPaid || st == 'refunded' || st == 'voided')
+                  OutlinedButton.icon(
+                    onPressed: () => widget.onReceipt(o),
+                    icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                    label: const Text('Receipt'),
+                  ),
+                if ((isOpen || st == 'pending_review') && canVoid)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: ViolaColors.danger),
+                    onPressed: () => widget.onRefund(o),
+                    icon: const Icon(Icons.cancel_outlined, size: 18),
+                    label: const Text('Void'),
+                  ),
+                if (isPaid && canRefund)
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(foregroundColor: ViolaColors.danger),
+                    onPressed: () => widget.onRefund(o),
+                    icon: const Icon(Icons.undo_outlined, size: 18),
+                    label: const Text('Refund or void'),
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -311,7 +378,7 @@ class _PosShiftViewState extends State<PosShiftView> {
       if (mounted) {
         setState(() {
           _printerFailed = true;
-          _printerMessage = e.toString();
+          _printerMessage = friendlyError(e);
         });
       }
     } finally {
@@ -341,14 +408,15 @@ class _PosShiftViewState extends State<PosShiftView> {
       padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s8, gutter, ViolaSpace.s24),
       children: [
         ViolaPanel(
-          title: open != null ? 'Shift ${open['id']} is open' : 'No cash shift is open',
+          title: open != null ? '${open['register_name'] ?? 'Counter'} shift is open' : 'No cash shift is open',
           trailing: open != null ? _statusLabel('open') : null,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 open != null
-                    ? '${open['register_name']}. Starting cash ${formatPkr(open['opening_cash_paisa'])}, opened by ${open['opened_by_name']}'
+                    ? 'Starting cash ${formatPkr(open['opening_cash_paisa'])}'
+                        '${open['opened_by_name'] != null ? ', opened by ${open['opened_by_name']}' : ''}'
                         '${open['opened_at'] != null ? ' at ${formatTimePkt(open['opened_at'])}' : ''}.'
                     : 'Open a shift at the start of the day so the cash drawer can be reconciled when you close.',
                 style: ViolaType.body14,
@@ -439,15 +507,27 @@ class _PosShiftViewState extends State<PosShiftView> {
                   children: [
                     Row(
                       children: [
-                        Expanded(child: Text('Shift ${s['id']} - ${s['register_name']}', style: ViolaType.body14Bold)),
+                        Expanded(
+                          child: Text(
+                            [
+                              (s['register_name'] ?? 'Counter').toString(),
+                              if (s['opened_at'] != null) formatDateTimePkt(s['opened_at']),
+                            ].join(' • '),
+                            style: ViolaType.body14Bold,
+                          ),
+                        ),
                         _statusLabel((s['status'] ?? '').toString()),
                       ],
                     ),
                     const SizedBox(height: ViolaSpace.s4),
                     Text(
-                      'Starting ${formatPkr(s['opening_cash_paisa'])}  -  Expected ${formatPkr(s['expected_cash_paisa'])}'
-                      '${s['counted_cash_paisa'] != null ? '  -  Counted ${formatPkr(s['counted_cash_paisa'])}  -  Difference ${formatPkr(s['cash_difference_paisa'])}' : ''}',
-                      style: ViolaType.caption12,
+                      'Starting ${formatPkr(s['opening_cash_paisa'])} • Expected ${formatPkr(s['expected_cash_paisa'])}'
+                      '${s['counted_cash_paisa'] != null ? ' • Counted ${formatPkr(s['counted_cash_paisa'])} • Diff ${formatPkr(s['cash_difference_paisa'])}' : ''}',
+                      style: ViolaType.caption12.copyWith(
+                        color: s['cash_difference_paisa'] != null && toInt(s['cash_difference_paisa']) != 0
+                            ? ViolaColors.warning
+                            : ViolaColors.muted,
+                      ),
                     ),
                   ],
                 ),

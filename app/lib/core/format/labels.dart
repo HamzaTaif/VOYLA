@@ -6,9 +6,24 @@ import 'package:viola_shared/viola_shared.dart';
 const Map<String, String> _knownLabels = {
   'partially_paid': 'Partially paid',
   'partially_refunded': 'Partially refunded',
-  'posted': 'Unpaid',
+  'posted': 'Posted',
   'paid': 'Paid',
   'reversed': 'Reversed',
+  'cogs': 'Cost of goods sold',
+  'direct_api': 'Direct to KPRA',
+  'windows_spooler': 'Windows printer',
+  'windows_utility': 'Windows utility',
+  'simulator': 'Simulated',
+  'espresso_bar': 'Espresso bar',
+  'hot_kitchen': 'Hot kitchen',
+  'bakery': 'Bakery',
+  'all': 'All stations',
+  'owner': 'Owner',
+  'manager': 'Manager',
+  'earn': 'Earned',
+  'redeem': 'Redeemed',
+  'clocked_in': 'Clocked in',
+  'clocked_out': 'Clocked out',
   'bank_transfer': 'Bank transfer',
   'jazzcash': 'JazzCash',
   'easypaisa': 'EasyPaisa',
@@ -49,7 +64,8 @@ String prettyCode(dynamic code) {
   if (raw.isEmpty) return '';
   final known = _knownLabels[raw.toLowerCase()];
   if (known != null) return known;
-  final words = raw.replaceAll('_', ' ').toLowerCase();
+  final words = raw.replaceAll('_', ' ').replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+  if (words.isEmpty) return '';
   return '${words[0].toUpperCase()}${words.substring(1)}';
 }
 
@@ -145,7 +161,7 @@ String formatCompactPkr(num paisa, {bool prefix = true}) {
   } else {
     body = rupees.round().toString();
   }
-  body = body.replaceAll('.0', '');
+  body = body.replaceFirst(RegExp(r'\.0(?=[kM]|$)'), '');
   return prefix ? 'PKR $body' : body;
 }
 

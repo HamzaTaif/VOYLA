@@ -7,6 +7,7 @@ import '../../core/format/labels.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../tables/screen_controls.dart' show showViolaForm, errorText;
 import 'section_layout.dart';
 
 /// Screen id used by deep links (`state.openScreen('stock', ...)`).
@@ -276,90 +277,117 @@ class _InventoryScreenState extends State<InventoryScreen> {
             unit,
           );
     final reorderCtrl = TextEditingController(text: existing == null ? '500' : _trimNum(reorderRaw));
-    final costCtrl = TextEditingController(
-      text: existing == null ? '0' : toDouble(existing['avg_cost_per_base_paisa']).toStringAsFixed(2),
-    );
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text(editing ? 'Edit ${existing['name']}' : 'Add ingredient'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Ingredient name')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: skuCtrl,
-                    textCapitalization: TextCapitalization.characters,
-                    decoration: const InputDecoration(labelText: 'SKU code (e.g. ING-MILK)'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<String>(
-                    initialValue: unit,
-                    decoration: const InputDecoration(labelText: 'Display unit'),
-                    items: const [
-                      DropdownMenuItem(value: 'g', child: Text('Grams (g)')),
-                      DropdownMenuItem(value: 'kg', child: Text('Kilograms (kg)')),
-                      DropdownMenuItem(value: 'mL', child: Text('Milliliters (mL)')),
-                      DropdownMenuItem(value: 'L', child: Text('Liters (L)')),
-                      DropdownMenuItem(value: 'pcs', child: Text('Pieces (pcs)')),
-                    ],
-                    onChanged: editing ? null : (v) => setDlg(() => unit = v ?? 'g'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: reorderCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(labelText: 'Low-stock reorder level ($unit)'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: costCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Avg cost per base unit (paisa, optional)'),
-                  ),
-                ],
-              ),
+    final existingCostPkr = existing == null
+        ? ''
+        : (() {
+            final basePaisa = toDouble(existing['avg_cost_per_base_paisa']);
+            if (basePaisa <= 0) return '';
+            final factor = (unit == 'kg' || unit == 'L') ? 1000.0 : 1.0;
+            final pkr = (basePaisa * factor) / 100.0;
+            return pkr == pkr.roundToDouble() ? '${pkr.round()}' : pkr.toStringAsFixed(2);
+          })();
+    final costCtrl = TextEditingController(text: existingCostPkr);
+    final ok = await showViolaForm(
+      context,
+      title: editing ? 'Edit ${existing['name']}' : 'Add ingredient',
+      subtitle: 'Used for stock tracking, recipes, and Excel imports.',
+      confirmLabel: editing ? 'Save changes' : 'Add ingredient',
+      fullScreenOnPhone: true,
+      builder: (ctx, refresh, submit) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: nameCtrl,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Ingredient name'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: skuCtrl,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              labelText: 'Short code (SKU)',
+              hintText: 'ING-MILK',
+              helperText: 'Matches SKU columns in Excel imports.',
             ),
           ),
-          actions: [
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text(editing ? 'Save' : 'Add')),
-          ],
-        ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<String>(
+            initialValue: unit,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Tracking unit',
+              helperText: editing ? 'Unit cannot be changed after the ingredient is created.' : null,
+            ),
+            items: const [
+              DropdownMenuItem(value: 'g', child: Text('Grams (g)')),
+              DropdownMenuItem(value: 'kg', child: Text('Kilograms (kg)')),
+              DropdownMenuItem(value: 'mL', child: Text('Milliliters (mL)')),
+              DropdownMenuItem(value: 'L', child: Text('Liters (L)')),
+              DropdownMenuItem(value: 'pcs', child: Text('Pieces (pcs)')),
+            ],
+            onChanged: editing
+                ? null
+                : (v) {
+                    unit = v ?? 'g';
+                    refresh();
+                  },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: reorderCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(labelText: 'Low-stock alert below ($unit)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: costCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => submit(),
+            decoration: InputDecoration(
+              labelText: 'Average cost per $unit (PKR, optional)',
+              prefixText: 'PKR ',
+            ),
+          ),
+        ],
       ),
-    );
-    if (ok == true) {
-      try {
-        if (nameCtrl.text.trim().isEmpty || skuCtrl.text.trim().isEmpty) {
-          throw Exception('Ingredient name and SKU are required.');
-        }
+      onSubmit: () async {
+        if (nameCtrl.text.trim().isEmpty) return 'Enter the ingredient name.';
+        if (skuCtrl.text.trim().isEmpty) return 'Enter a short code (SKU) for this ingredient.';
+        final reorder = reorderCtrl.text.trim().isEmpty ? 0.0 : double.tryParse(reorderCtrl.text.trim());
+        if (reorder == null || reorder < 0) return 'Enter a valid reorder level.';
+        final costPkr = costCtrl.text.trim().isEmpty ? 0.0 : double.tryParse(costCtrl.text.trim());
+        if (costPkr == null || costPkr < 0) return 'Enter a valid average cost in PKR.';
+        final factor = (unit == 'kg' || unit == 'L') ? 1000.0 : 1.0;
+        final costPerBasePaisa = (costPkr * 100.0) / factor;
         final body = {
           'sku': skuCtrl.text.trim().toUpperCase(),
           'name': nameCtrl.text.trim(),
           'display_unit': unit,
-          'reorder_level': double.tryParse(reorderCtrl.text.trim()) ?? 0,
-          'avg_cost_per_base_paisa': double.tryParse(costCtrl.text.trim()) ?? 0,
+          'reorder_level': reorder,
+          'avg_cost_per_base_paisa': costPerBasePaisa,
         };
         if (editing) {
           await widget.state.api.put('/api/ingredients/${existing['ingredient_id']}', body);
         } else {
           await widget.state.api.post('/api/ingredients', body);
         }
-        if (mounted) showToast(context, editing ? 'Ingredient updated.' : 'Ingredient added.');
-        _load(silent: true);
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     skuCtrl.dispose();
     nameCtrl.dispose();
     reorderCtrl.dispose();
     costCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, editing ? 'Ingredient updated.' : 'Ingredient added.');
+      _load(silent: true);
+    }
   }
 
   Future<void> _deleteIngredient(Map<String, dynamic> s) async {
@@ -370,7 +398,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
         content: const Text('Unused ingredients can be removed permanently.'),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -380,7 +412,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
       if (mounted) showToast(context, '${s['name']} deleted.');
       _load(silent: true);
     } catch (e) {
-      if (mounted) showToast(context, e.toString(), isError: true);
+      if (mounted) showToast(context, errorText(e), isError: true);
     }
   }
 
@@ -396,71 +428,77 @@ class _InventoryScreenState extends State<InventoryScreen> {
     final qtyCtrl = TextEditingController();
     final notesCtrl = TextEditingController();
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Transfer stock between locations'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButtonFormField<int>(
-                    initialValue: ingId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Ingredient'),
-                    items: [for (final s in _summary) DropdownMenuItem(value: toInt(s['ingredient_id']), child: Text(s['name'].toString()))],
-                    onChanged: (v) {
-                      if (v == null) return;
-                      final row = _summary.firstWhere((x) => toInt(x['ingredient_id']) == v);
-                      setDlg(() {
-                        ingId = v;
-                        unit = row['display_unit']?.toString() ?? 'g';
-                      });
-                    },
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<int>(
-                    initialValue: fromId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'From location'),
-                    items: [for (final l in _locations) DropdownMenuItem(value: toInt(l['id']), child: Text(l['name'].toString()))],
-                    onChanged: (v) => setDlg(() => fromId = v ?? fromId),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<int>(
-                    initialValue: toId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'To location'),
-                    items: [for (final l in _locations) DropdownMenuItem(value: toInt(l['id']), child: Text(l['name'].toString()))],
-                    onChanged: (v) => setDlg(() => toId = v ?? toId),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: qtyCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(labelText: 'Quantity ($unit)'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
-                ],
-              ),
-            ),
+    final ok = await showViolaForm(
+      context,
+      title: 'Transfer stock between locations',
+      confirmLabel: 'Transfer stock',
+      fullScreenOnPhone: true,
+      builder: (ctx, refresh, submit) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<int>(
+            initialValue: ingId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Ingredient'),
+            items: [
+              for (final s in _summary)
+                DropdownMenuItem(
+                  value: toInt(s['ingredient_id']),
+                  child: Text('${s['name']} (${s['friendly_quantity']})', overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) {
+              if (v == null) return;
+              final row = _summary.firstWhere((x) => toInt(x['ingredient_id']) == v);
+              ingId = v;
+              unit = row['display_unit']?.toString() ?? 'g';
+              refresh();
+            },
           ),
-          actions: [
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Transfer')),
-          ],
-        ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<int>(
+            initialValue: fromId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'From location'),
+            items: [for (final l in _locations) DropdownMenuItem(value: toInt(l['id']), child: Text(l['name'].toString()))],
+            onChanged: (v) {
+              fromId = v ?? fromId;
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<int>(
+            initialValue: toId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'To location'),
+            items: [for (final l in _locations) DropdownMenuItem(value: toInt(l['id']), child: Text(l['name'].toString()))],
+            onChanged: (v) {
+              toId = v ?? toId;
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: qtyCtrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(labelText: 'Quantity ($unit)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: notesCtrl,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Notes (optional)'),
+          ),
+        ],
       ),
-    );
-    if (ok == true) {
-      try {
-        if (fromId == toId) throw Exception('Choose two different storage locations.');
+      onSubmit: () async {
+        if (fromId == toId) return 'Choose two different storage locations.';
         final q = double.tryParse(qtyCtrl.text.trim());
-        if (q == null || q <= 0) throw Exception('Enter a quantity greater than 0.');
+        if (q == null || q <= 0) return 'Enter a quantity greater than 0.';
         final fromLoc = _locations.firstWhere((l) => toInt(l['id']) == fromId);
         final toLoc = _locations.firstWhere((l) => toInt(l['id']) == toId);
         await widget.state.api.post('/api/inventory/transfer', {
@@ -473,14 +511,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
           'unit': unit,
           'notes': notesCtrl.text.trim(),
         });
-        if (mounted) showToast(context, 'Stock transferred.');
-        _load(silent: true);
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     qtyCtrl.dispose();
     notesCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, 'Stock transferred.');
+      _load(silent: true);
+    }
   }
 
   Future<void> _recipeForm([Map<String, dynamic>? existing]) async {
@@ -513,122 +552,184 @@ class _InventoryScreenState extends State<InventoryScreen> {
           unit: _summary.first['display_unit']?.toString() ?? 'g',
         ),
     ];
+    final disposedExtras = <TextEditingController>[];
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) {
-          final curItem = menuItems.where((m) => toInt(m['id']) == menuItemId).firstOrNull;
-          final variants = (curItem?['variants'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-          return AlertDialog(
-            title: Text(existing == null ? 'Add recipe' : 'Edit recipe: ${existing['menu_item_name']}'),
-            content: SizedBox(
-              width: 520,
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    DropdownButtonFormField<int>(
-                      initialValue: menuItemId,
-                      isExpanded: true,
-                      decoration: const InputDecoration(labelText: 'Menu item'),
-                      items: [for (final m in menuItems) DropdownMenuItem(value: toInt(m['id']), child: Text(m['name'].toString()))],
-                      onChanged: existing != null
-                          ? null
-                          : (v) => setDlg(() {
-                                menuItemId = v ?? menuItemId;
-                                variantId = null;
-                              }),
-                    ),
-                    if (variants.isNotEmpty) ...[
-                      const SizedBox(height: ViolaSpace.s12),
-                      DropdownButtonFormField<int?>(
-                        initialValue: variants.any((v) => toInt(v['id']) == variantId) ? variantId : null,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Size/Option (optional)'),
-                        items: [
-                          const DropdownMenuItem<int?>(value: null, child: Text('All sizes / base recipe')),
-                          for (final v in variants) DropdownMenuItem<int?>(value: toInt(v['id']), child: Text(v['name'].toString())),
+    final ok = await showViolaForm(
+      context,
+      title: existing == null ? 'Add recipe' : 'Edit recipe: ${existing['menu_item_name']}',
+      subtitle: 'Links a menu item to the ingredients deducted on each sale.',
+      confirmLabel: 'Save recipe',
+      fullScreenOnPhone: true,
+      maxWidth: 540,
+      builder: (ctx, refresh, submit) {
+        final curItem = menuItems.where((m) => toInt(m['id']) == menuItemId).firstOrNull;
+        final variants = (curItem?['variants'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+        final compact = isPhoneWidth(ctx);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            DropdownButtonFormField<int>(
+              initialValue: menuItemId,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: 'Menu item',
+                helperText: existing != null ? 'Menu item is locked while editing this recipe.' : null,
+              ),
+              items: [for (final m in menuItems) DropdownMenuItem(value: toInt(m['id']), child: Text(m['name'].toString()))],
+              onChanged: existing != null
+                  ? null
+                  : (v) {
+                      menuItemId = v ?? menuItemId;
+                      variantId = null;
+                      refresh();
+                    },
+            ),
+            if (variants.isNotEmpty) ...[
+              const SizedBox(height: ViolaSpace.s12),
+              DropdownButtonFormField<int?>(
+                initialValue: variants.any((v) => toInt(v['id']) == variantId) ? variantId : null,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Size/Option (optional)'),
+                items: [
+                  const DropdownMenuItem<int?>(value: null, child: Text('All sizes / base recipe')),
+                  for (final v in variants) DropdownMenuItem<int?>(value: toInt(v['id']), child: Text(v['name'].toString())),
+                ],
+                onChanged: existing != null
+                    ? null
+                    : (v) {
+                        variantId = v;
+                        refresh();
+                      },
+              ),
+            ],
+            const SizedBox(height: ViolaSpace.s12),
+            const Text('Ingredients per serving', style: ViolaType.body14Semi),
+            const SizedBox(height: ViolaSpace.s8),
+            for (var i = 0; i < lines.length; i++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: ViolaSpace.s12),
+                child: compact
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DropdownButtonFormField<int>(
+                            initialValue: lines[i].ingredientId,
+                            isExpanded: true,
+                            decoration: const InputDecoration(labelText: 'Ingredient'),
+                            items: [
+                              for (final s in _summary)
+                                DropdownMenuItem(value: toInt(s['ingredient_id']), child: Text(s['name'].toString())),
+                            ],
+                            onChanged: (v) {
+                              if (v == null) return;
+                              final ing = _summary.firstWhere((x) => toInt(x['ingredient_id']) == v);
+                              lines[i] = (
+                                ingredientId: v,
+                                qty: lines[i].qty,
+                                unit: ing['display_unit']?.toString() ?? 'g',
+                              );
+                              refresh();
+                            },
+                          ),
+                          const SizedBox(height: ViolaSpace.s8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: lines[i].qty,
+                                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                  decoration: InputDecoration(labelText: 'Qty (${lines[i].unit})'),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Remove ingredient',
+                                onPressed: lines.length <= 1
+                                    ? null
+                                    : () {
+                                        disposedExtras.add(lines[i].qty);
+                                        lines.removeAt(i);
+                                        refresh();
+                                      },
+                                icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
+                              ),
+                            ],
+                          ),
                         ],
-                        onChanged: existing != null ? null : (v) => setDlg(() => variantId = v),
-                      ),
-                    ],
-                    const SizedBox(height: ViolaSpace.s12),
-                    const Text('Ingredients per serving', style: ViolaType.body14Semi),
-                    const SizedBox(height: ViolaSpace.s8),
-                    for (var i = 0; i < lines.length; i++)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: ViolaSpace.s8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              flex: 3,
-                              child: DropdownButtonFormField<int>(
-                                initialValue: lines[i].ingredientId,
-                                isExpanded: true,
-                                decoration: const InputDecoration(labelText: 'Ingredient'),
-                                items: [
-                                  for (final s in _summary)
-                                    DropdownMenuItem(value: toInt(s['ingredient_id']), child: Text(s['name'].toString())),
-                                ],
-                                onChanged: (v) {
-                                  if (v == null) return;
-                                  final ing = _summary.firstWhere((x) => toInt(x['ingredient_id']) == v);
-                                  setDlg(() {
-                                    lines[i] = (
-                                      ingredientId: v,
-                                      qty: lines[i].qty,
-                                      unit: ing['display_unit']?.toString() ?? 'g',
-                                    );
-                                  });
-                                },
-                              ),
+                      )
+                    : Row(
+                        children: [
+                          Expanded(
+                            flex: 3,
+                            child: DropdownButtonFormField<int>(
+                              initialValue: lines[i].ingredientId,
+                              isExpanded: true,
+                              decoration: const InputDecoration(labelText: 'Ingredient'),
+                              items: [
+                                for (final s in _summary)
+                                  DropdownMenuItem(value: toInt(s['ingredient_id']), child: Text(s['name'].toString())),
+                              ],
+                              onChanged: (v) {
+                                if (v == null) return;
+                                final ing = _summary.firstWhere((x) => toInt(x['ingredient_id']) == v);
+                                lines[i] = (
+                                  ingredientId: v,
+                                  qty: lines[i].qty,
+                                  unit: ing['display_unit']?.toString() ?? 'g',
+                                );
+                                refresh();
+                              },
                             ),
-                            const SizedBox(width: ViolaSpace.s8),
-                            Expanded(
-                              flex: 2,
-                              child: TextField(
-                                controller: lines[i].qty,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: InputDecoration(labelText: 'Qty (${lines[i].unit})'),
-                              ),
+                          ),
+                          const SizedBox(width: ViolaSpace.s8),
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: lines[i].qty,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              decoration: InputDecoration(labelText: 'Qty (${lines[i].unit})'),
                             ),
-                            IconButton(
-                              onPressed: lines.length <= 1 ? null : () => setDlg(() => lines.removeAt(i)),
-                              icon: const Icon(Icons.delete_outline),
-                            ),
-                          ],
-                        ),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove ingredient',
+                            onPressed: lines.length <= 1
+                                ? null
+                                : () {
+                                    disposedExtras.add(lines[i].qty);
+                                    lines.removeAt(i);
+                                    refresh();
+                                  },
+                            icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
+                          ),
+                        ],
                       ),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: () => setDlg(() => lines.add((
-                              ingredientId: toInt(_summary.first['ingredient_id']),
-                              qty: TextEditingController(text: '10'),
-                              unit: _summary.first['display_unit']?.toString() ?? 'g',
-                            ))),
-                        icon: const Icon(Icons.add_outlined, size: 18),
-                        label: const Text('Add ingredient line'),
-                      ),
-                    ),
-                    const SizedBox(height: ViolaSpace.s8),
-                    TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
-                  ],
-                ),
+              ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () {
+                  lines.add((
+                    ingredientId: toInt(_summary.first['ingredient_id']),
+                    qty: TextEditingController(text: '10'),
+                    unit: _summary.first['display_unit']?.toString() ?? 'g',
+                  ));
+                  refresh();
+                },
+                icon: const Icon(Icons.add_outlined, size: 18),
+                label: const Text('Add ingredient line'),
               ),
             ),
-            actions: [
-              OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save recipe')),
-            ],
-          );
-        },
-      ),
-    );
-    if (ok == true) {
-      try {
+            const SizedBox(height: ViolaSpace.s8),
+            TextField(
+              controller: notesCtrl,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => submit(),
+              decoration: const InputDecoration(labelText: 'Notes (optional)'),
+            ),
+          ],
+        );
+      },
+      onSubmit: () async {
         final payloadLines = [
           for (final l in lines)
             {
@@ -638,7 +739,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
             }
         ];
         if (payloadLines.any((l) => (l['quantity'] as num) <= 0)) {
-          throw Exception('Every ingredient quantity must be greater than 0.');
+          return 'Every ingredient quantity must be greater than 0.';
         }
         await widget.state.api.post('/api/recipes', {
           'menu_item_id': menuItemId,
@@ -646,15 +747,19 @@ class _InventoryScreenState extends State<InventoryScreen> {
           'ingredients': payloadLines,
           'notes': notesCtrl.text.trim(),
         });
-        if (mounted) showToast(context, 'Recipe saved.');
-        _load(silent: true);
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     notesCtrl.dispose();
     for (final l in lines) {
       l.qty.dispose();
+    }
+    for (final c in disposedExtras) {
+      c.dispose();
+    }
+    if (ok && mounted) {
+      showToast(context, 'Recipe saved.');
+      _load(silent: true);
     }
   }
 
@@ -663,9 +768,14 @@ class _InventoryScreenState extends State<InventoryScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Delete recipe for ${r['menu_item_name']}?'),
+        content: const Text('Sales of this item will stop deducting ingredient stock.'),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -675,7 +785,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
       if (mounted) showToast(context, 'Recipe deleted.');
       _load(silent: true);
     } catch (e) {
-      if (mounted) showToast(context, e.toString(), isError: true);
+      if (mounted) showToast(context, errorText(e), isError: true);
     }
   }
 
@@ -911,29 +1021,28 @@ class _InventoryScreenState extends State<InventoryScreen> {
             title: 'Stock',
             subtitle: updated ?? 'Ingredients, deliveries, waste and recipes',
             actions: [
-              if (_canAdjust) ...[
+              if (_canAdjust && section == 'ingredients')
                 OutlinedButton.icon(
                   onPressed: _hasData ? () => _ingredientForm() : null,
                   icon: const Icon(Icons.add_outlined, size: 18),
                   label: const Text('Add ingredient'),
                 ),
-                if (_locations.length >= 2)
-                  OutlinedButton.icon(
-                    onPressed: _hasData ? _transferStock : null,
-                    icon: const Icon(Icons.swap_horiz_outlined, size: 18),
-                    label: const Text('Transfer'),
-                  ),
-              ],
-              if (_canManageRecipes)
+              if (_canAdjust && _locations.length >= 2 && section == 'ingredients')
+                OutlinedButton.icon(
+                  onPressed: _hasData ? _transferStock : null,
+                  icon: const Icon(Icons.swap_horiz_outlined, size: 18),
+                  label: const Text('Transfer'),
+                ),
+              if (_canManageRecipes && section == 'recipes')
                 OutlinedButton.icon(
                   onPressed: _hasData ? () => _recipeForm() : null,
                   icon: const Icon(Icons.menu_book_outlined, size: 18),
                   label: const Text('Add recipe'),
                 ),
-              OutlinedButton.icon(
+              IconButton(
+                tooltip: 'Refresh stock',
                 onPressed: _refreshing ? null : () => _load(),
-                icon: const Icon(Icons.refresh_outlined, size: 18),
-                label: const Text('Refresh'),
+                icon: const Icon(Icons.refresh_outlined),
               ),
             ],
             primaryAction: _canAdjust
@@ -997,9 +1106,11 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Widget _buildIngredients(double gutter) {
     final all = _summary;
     final lowCount = all.where((s) => _levelOf(s) != _StockLevel.ok).length;
+    final outCount = all.where((s) => _levelOf(s) == _StockLevel.out).length;
     final q = _searchCtrl.text.trim().toLowerCase();
     final rows = all.where((s) {
       if (_filter == 'low' && _levelOf(s) == _StockLevel.ok) return false;
+      if (_filter == 'out' && _levelOf(s) != _StockLevel.out) return false;
       if (q.isEmpty) return true;
       return s['name'].toString().toLowerCase().contains(q) || s['sku'].toString().toLowerCase().contains(q);
     }).toList();
@@ -1009,7 +1120,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
     final search = TextField(
       controller: _searchCtrl,
       decoration: InputDecoration(
-        hintText: 'Search ingredients',
+        hintText: 'Search by name or SKU',
         prefixIcon: const Icon(Icons.search_outlined, size: 20),
         suffixIcon: _searchCtrl.text.isEmpty
             ? null
@@ -1035,6 +1146,12 @@ class _InventoryScreenState extends State<InventoryScreen> {
           selected: _filter == 'low',
           onSelected: (_) => setState(() => _filter = 'low'),
         ),
+        if (outCount > 0)
+          ChoiceChip(
+            label: Text('Out of stock ($outCount)'),
+            selected: _filter == 'out',
+            onSelected: (_) => setState(() => _filter = 'out'),
+          ),
       ],
     );
 
@@ -1101,10 +1218,9 @@ class _InventoryScreenState extends State<InventoryScreen> {
                     children: [
                       Expanded(flex: 4, child: Text('Ingredient', style: ViolaType.caption12Semi)),
                       Expanded(flex: 2, child: Text('On hand', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
-                      SizedBox(width: 56, child: Text('Unit', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
                       Expanded(flex: 2, child: Text('Reorder at', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
                       Expanded(flex: 2, child: Text('Value', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
-                      SizedBox(width: 120, child: Text('Status', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
+                      SizedBox(width: 136, child: Text('Status', textAlign: TextAlign.right, style: ViolaType.caption12Semi)),
                     ],
                   ),
                 for (var i = 0; i < rows.length; i++) _ingredientRow(rows[i], phone, last: i == rows.length - 1),
@@ -1145,7 +1261,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
                   style: ViolaType.body14,
                 ),
                 Text(
-                  'Reorder at ${s['friendly_reorder']}  |  ${formatPkr(s['total_value_paisa'])}',
+                  '${s['sku']} • Reorder at ${s['friendly_reorder']} • ${formatPkr(s['total_value_paisa'])}',
                   style: ViolaType.caption12,
                 ),
               ],
@@ -1153,6 +1269,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
           ),
           const SizedBox(width: ViolaSpace.s12),
           _levelPill(level),
+          const SizedBox(width: ViolaSpace.s4),
+          const Icon(Icons.chevron_right_outlined, size: 18, color: ViolaColors.muted),
         ],
       );
     } else {
@@ -1171,23 +1289,15 @@ class _InventoryScreenState extends State<InventoryScreen> {
           Expanded(
             flex: 2,
             child: Text(
-              _trimNum(toDouble(s['total_quantity_base'])),
+              s['friendly_quantity'].toString(),
               textAlign: TextAlign.right,
               style: ViolaType.amount14(color: qtyColor),
-            ),
-          ),
-          SizedBox(
-            width: 56,
-            child: Text(
-              s['base_unit'].toString(),
-              textAlign: TextAlign.right,
-              style: ViolaType.body14.copyWith(color: ViolaColors.muted),
             ),
           ),
           Expanded(
             flex: 2,
             child: Text(
-              _trimNum(toDouble(s['reorder_level_base'])),
+              s['friendly_reorder'].toString(),
               textAlign: TextAlign.right,
               style: ViolaType.amount14(color: ViolaColors.muted, bold: false),
             ),
@@ -1200,7 +1310,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
               style: ViolaType.amount14(bold: false),
             ),
           ),
-          SizedBox(width: 120, child: Align(alignment: Alignment.centerRight, child: _levelPill(level))),
+          SizedBox(width: 136, child: Align(alignment: Alignment.centerRight, child: _levelPill(level))),
         ],
       );
     }
@@ -1287,7 +1397,12 @@ class _InventoryScreenState extends State<InventoryScreen> {
           ],
         ),
         const SizedBox(height: ViolaSpace.s4),
-        Text('Latest ${_movements.length} movements across all sections.', style: ViolaType.caption12),
+        Text(
+          rows.isEmpty
+              ? 'No entries in this section (out of latest ${_movements.length} movements).'
+              : 'Showing ${rows.length} ${rows.length == 1 ? 'entry' : 'entries'} (from latest ${_movements.length} movements).',
+          style: ViolaType.caption12,
+        ),
         const SizedBox(height: ViolaSpace.s12),
         if (rows.isEmpty)
           Padding(
@@ -1446,15 +1561,16 @@ class _InventoryScreenState extends State<InventoryScreen> {
               if (_canManageRecipes)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s12),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  child: Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: ViolaSpace.s8,
+                    runSpacing: ViolaSpace.s8,
                     children: [
                       OutlinedButton.icon(
                         onPressed: () => _recipeForm(r),
                         icon: const Icon(Icons.edit_outlined, size: 18),
                         label: const Text('Edit recipe'),
                       ),
-                      const SizedBox(width: ViolaSpace.s8),
                       OutlinedButton.icon(
                         onPressed: () => _deleteRecipe(r),
                         icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
@@ -1860,14 +1976,21 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
               ],
               if (_directionChosen) ...[
                 const SizedBox(height: ViolaSpace.s12),
-                SegmentedButton<bool>(
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Remove from stock')),
-                    ButtonSegment(value: true, label: Text('Add to stock')),
+                Wrap(
+                  spacing: ViolaSpace.s8,
+                  runSpacing: ViolaSpace.s8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Remove from stock'),
+                      selected: !_inbound,
+                      onSelected: _saving ? null : (_) => setState(() => _inbound = false),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Add to stock'),
+                      selected: _inbound,
+                      onSelected: _saving ? null : (_) => setState(() => _inbound = true),
+                    ),
                   ],
-                  selected: {_inbound},
-                  onSelectionChanged: _saving ? null : (s) => setState(() => _inbound = s.first),
                 ),
               ],
               const SizedBox(height: ViolaSpace.s12),
@@ -1916,7 +2039,21 @@ class _AdjustStockDialogState extends State<_AdjustStockDialog> {
               ),
               if (_error != null) ...[
                 const SizedBox(height: ViolaSpace.s12),
-                Text(_error!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger)),
+                Container(
+                  padding: const EdgeInsets.all(ViolaSpace.s12),
+                  decoration: BoxDecoration(
+                    color: ViolaColors.dangerBg,
+                    borderRadius: BorderRadius.circular(ViolaRadius.md),
+                    border: Border.all(color: ViolaColors.dangerBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, size: 18, color: ViolaColors.danger),
+                      const SizedBox(width: ViolaSpace.s8),
+                      Expanded(child: Text(_error!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger))),
+                    ],
+                  ),
+                ),
               ],
             ],
           ),

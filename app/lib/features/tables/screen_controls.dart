@@ -1,19 +1,9 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
 
 /// Plain-language text for an exception thrown by the API client.
-String errorText(Object e) {
-  if (e is TimeoutException) {
-    return 'The server took too long to answer. Check the connection and try again.';
-  }
-  final s = e.toString();
-  if (s.startsWith('ClientException') || s.contains('SocketException')) {
-    return 'Cannot reach the server. Check the connection and try again.';
-  }
-  return s.isEmpty ? 'Something went wrong. Please try again.' : s;
-}
+String errorText(Object e) => friendlyError(e);
 
 /// One choice in a [ViolaSectionSelector].
 class SectionOption<T> {
@@ -73,15 +63,17 @@ class ViolaSectionSelector<T> extends StatelessWidget {
         text = Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(o.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            FittedBox(fit: BoxFit.scaleDown, child: Text(o.label, maxLines: 1)),
             Text('${o.count}', style: ViolaType.amount16(color: ViolaColors.ink)),
           ],
         );
       } else {
-        text = Text(
-          o.count == null ? o.label : '${o.label} ${o.count}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        text = FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            o.count == null ? o.label : '${o.label} ${o.count}',
+            maxLines: 1,
+          ),
         );
       }
       return ButtonSegment<T>(value: o.id, label: text);
@@ -93,7 +85,9 @@ class ViolaSectionSelector<T> extends StatelessWidget {
       onSelectionChanged: (s) => onChanged(s.first),
       style: ButtonStyle(
         minimumSize: WidgetStatePropertyAll(Size(0, stacked ? 56 : 48)),
-        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: ViolaSpace.s8)),
+        padding: WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: phone ? ViolaSpace.s4 : ViolaSpace.s8),
+        ),
         textStyle: const WidgetStatePropertyAll(ViolaType.body14Semi),
         backgroundColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected) ? ViolaColors.primaryTint : ViolaColors.surface,
@@ -121,7 +115,7 @@ Future<bool> showViolaForm(
 }) async {
   final ok = await showDialog<bool>(
     context: context,
-    barrierDismissible: false,
+    barrierDismissible: onSubmit == null,
     builder: (_) => ViolaFormDialog(
       title: title,
       subtitle: subtitle,
@@ -259,15 +253,16 @@ class _ViolaFormDialogState extends State<ViolaFormDialog> {
     final actions = Container(
       padding: const EdgeInsets.fromLTRB(ViolaSpace.s24, ViolaSpace.s12, ViolaSpace.s24, ViolaSpace.s16),
       decoration: const BoxDecoration(border: Border(top: BorderSide(color: ViolaColors.border))),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        spacing: ViolaSpace.s8,
+        runSpacing: ViolaSpace.s8,
         children: [
           if (hasConfirm) ...[
             OutlinedButton(
               onPressed: _busy ? null : () => Navigator.of(context).pop(false),
               child: Text(widget.cancelLabel),
             ),
-            const SizedBox(width: ViolaSpace.s8),
             ElevatedButton(
               onPressed: _busy ? null : _submit,
               child: _busy

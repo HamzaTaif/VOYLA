@@ -16,6 +16,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passCtrl = TextEditingController(text: 'owner123');
   late final TextEditingController _urlCtrl;
   bool _loading = false;
+  bool _obscurePass = true;
   bool _showServerConfig = false;
   String? _errorMessage;
 
@@ -54,8 +55,7 @@ class _LoginScreenState extends State<LoginScreen> {
       await widget.state.login(username, password);
     } catch (e) {
       if (mounted) {
-        setState(() => _errorMessage = e.toString());
-        showToast(context, e.toString(), isError: true);
+        setState(() => _errorMessage = friendlyError(e));
       }
     } finally {
       if (mounted) setState(() => _loading = false);
@@ -133,6 +133,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     TextField(
                       controller: _userCtrl,
+                      enabled: !_loading,
+                      autofillHints: const [AutofillHints.username],
                       textInputAction: TextInputAction.next,
                       decoration: const InputDecoration(
                         labelText: 'Username or email',
@@ -142,12 +144,19 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: ViolaSpace.s12),
                     TextField(
                       controller: _passCtrl,
-                      obscureText: true,
+                      enabled: !_loading,
+                      obscureText: _obscurePass,
+                      autofillHints: const [AutofillHints.password],
                       textInputAction: TextInputAction.done,
                       onSubmitted: (_) => _submit(),
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: 'Password',
-                        prefixIcon: Icon(Icons.lock_outline),
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          tooltip: _obscurePass ? 'Show password' : 'Hide password',
+                          onPressed: () => setState(() => _obscurePass = !_obscurePass),
+                          icon: Icon(_obscurePass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                        ),
                       ),
                     ),
                     const SizedBox(height: ViolaSpace.s8),
@@ -170,10 +179,21 @@ class _LoginScreenState extends State<LoginScreen> {
                               padding: const EdgeInsets.only(top: ViolaSpace.s4, bottom: ViolaSpace.s12),
                               child: TextField(
                                 controller: _urlCtrl,
-                                decoration: const InputDecoration(
-                                  labelText: 'Backend API URL',
+                                enabled: !_loading,
+                                keyboardType: TextInputType.url,
+                                decoration: InputDecoration(
+                                  labelText: 'Server address',
                                   hintText: 'https://pos.yourcafe.pk or http://192.168.1.10:8080',
-                                  prefixIcon: Icon(Icons.link_outlined),
+                                  prefixIcon: const Icon(Icons.link_outlined),
+                                  suffixIcon: _urlCtrl.text.trim() != ViolaAppState.defaultServerUrl
+                                      ? IconButton(
+                                          tooltip: 'Use default server',
+                                          onPressed: _loading
+                                              ? null
+                                              : () => setState(() => _urlCtrl.text = ViolaAppState.defaultServerUrl),
+                                          icon: const Icon(Icons.restart_alt_outlined),
+                                        )
+                                      : null,
                                 ),
                               ),
                             ),
@@ -194,15 +214,23 @@ class _LoginScreenState extends State<LoginScreen> {
                                 Text('Signing in...'),
                               ],
                             )
-                          : const Text('Sign In'),
+                          : const Text('Sign in'),
                     ),
+                    if (_loading) ...[
+                      const SizedBox(height: ViolaSpace.s8),
+                      Text(
+                        'Connecting to the server… First wake-up can take up to 30 seconds.',
+                        textAlign: TextAlign.center,
+                        style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                      ),
+                    ],
                     const SizedBox(height: ViolaSpace.s24),
                     const Divider(),
                     const SizedBox(height: ViolaSpace.s12),
                     Row(
                       children: [
                         const Expanded(
-                          child: Text('Seeded demo accounts', style: ViolaType.caption12Semi),
+                          child: Text('Demo accounts', style: ViolaType.caption12Semi),
                         ),
                         StatusPill.fromStatus('demo data'),
                       ],
@@ -214,16 +242,18 @@ class _LoginScreenState extends State<LoginScreen> {
                       children: _demoAccounts.map((a) {
                         return OutlinedButton(
                           style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 40),
-                            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
+                            minimumSize: const Size(48, 48),
+                            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16, vertical: ViolaSpace.s8),
                           ),
-                          onPressed: () {
-                            setState(() {
-                              _userCtrl.text = a.$2;
-                              _passCtrl.text = a.$3;
-                              _errorMessage = null;
-                            });
-                          },
+                          onPressed: _loading
+                              ? null
+                              : () {
+                                  setState(() {
+                                    _userCtrl.text = a.$2;
+                                    _passCtrl.text = a.$3;
+                                    _errorMessage = null;
+                                  });
+                                },
                           child: Text(a.$1),
                         );
                       }).toList(),

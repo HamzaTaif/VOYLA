@@ -165,6 +165,66 @@ class _ViolaShellState extends State<ViolaShell> {
 
   void _goDest(_Dest d) => _go(d.screen, section: d.section);
 
+  Future<void> _confirmSignOut() async {
+    final pending = s.pendingOfflineSales.length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign out of Voila?'),
+        content: Text(
+          pending > 0
+              ? 'You have $pending offline sale(s) waiting to sync. Signing out keeps them saved on this device until you sign back in.'
+              : 'You will return to the sign-in screen.',
+        ),
+        actions: [
+          OutlinedButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Stay signed in'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sign out'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await s.logout();
+  }
+
+  Future<void> _pickBranch() async {
+    if (s.branches.length <= 1) return;
+    final chosen = await showDialog<int>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Switch branch'),
+        children: [
+          for (final b in s.branches)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, b['id'] as int),
+              child: Row(
+                children: [
+                  Icon(
+                    b['id'] == s.activeBranchId ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                    size: 20,
+                    color: b['id'] == s.activeBranchId ? ViolaColors.primary : ViolaColors.muted,
+                  ),
+                  const SizedBox(width: ViolaSpace.s12),
+                  Expanded(
+                    child: Text(
+                      (b['name'] ?? 'Branch').toString(),
+                      style: b['id'] == s.activeBranchId ? ViolaType.body16Bold : ViolaType.body16,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (chosen != null) s.setActiveBranch(chosen);
+  }
+
   String _cleanDisplayName(Map<String, dynamic> user) {
     final full = (user['full_name'] ?? '').toString().trim();
     final roleLabel = (user['role_label'] ?? '').toString().trim();
@@ -309,7 +369,33 @@ class _ViolaShellState extends State<ViolaShell> {
                                 children: [
                                   const Text('Voila', style: ViolaType.title20),
                                   if (branch != null)
-                                    Text(branch['name'].toString(), style: ViolaType.caption12.copyWith(color: ViolaColors.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
+                                    InkWell(
+                                      borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                                      onTap: s.branches.length > 1 ? _pickBranch : null,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 2),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                              child: Text(
+                                                branch['name'].toString(),
+                                                style: ViolaType.caption12.copyWith(
+                                                  color: s.branches.length > 1 ? ViolaColors.primary : ViolaColors.muted,
+                                                  fontWeight: s.branches.length > 1 ? FontWeight.w600 : FontWeight.w400,
+                                                ),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                            if (s.branches.length > 1) ...[
+                                              const SizedBox(width: 2),
+                                              const Icon(Icons.unfold_more_outlined, size: 14, color: ViolaColors.primary),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                 ],
                               ),
                             ),
@@ -349,8 +435,12 @@ class _ViolaShellState extends State<ViolaShell> {
                             Align(
                               alignment: Alignment.centerLeft,
                               child: TextButton.icon(
-                                style: TextButton.styleFrom(minimumSize: const Size(48, 36), padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s8)),
-                                onPressed: () => s.logout(),
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(48, 48),
+                                  foregroundColor: ViolaColors.danger,
+                                  padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s8),
+                                ),
+                                onPressed: _confirmSignOut,
                                 icon: const Icon(Icons.logout_outlined, size: 18),
                                 label: const Text('Sign out'),
                               ),
@@ -531,10 +621,12 @@ class _ViolaShellState extends State<ViolaShell> {
               ),
             ),
           IconButton(
-            tooltip: 'Refresh and sync',
+            tooltip: s.isSyncing ? 'Syncing…' : 'Refresh and sync',
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            onPressed: () => s.syncMenuAndOfflineQueue(),
-            icon: const Icon(Icons.sync_outlined),
+            onPressed: s.isSyncing ? null : () => s.syncMenuAndOfflineQueue(),
+            icon: s.isSyncing
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync_outlined),
           ),
         ],
       ),
@@ -551,6 +643,8 @@ class _ViolaShellState extends State<ViolaShell> {
                   userName: _cleanDisplayName(s.currentUser!),
                   activeKey: _activeKey,
                   onOpen: _goDest,
+                  onPickBranch: s.branches.length > 1 ? _pickBranch : null,
+                  onSignOut: _confirmSignOut,
                 ),
               ],
             ),
@@ -583,6 +677,8 @@ class _MorePage extends StatelessWidget {
   final String userName;
   final String activeKey;
   final void Function(_Dest) onOpen;
+  final VoidCallback? onPickBranch;
+  final VoidCallback onSignOut;
 
   const _MorePage({
     required this.state,
@@ -590,11 +686,14 @@ class _MorePage extends StatelessWidget {
     required this.userName,
     required this.activeKey,
     required this.onOpen,
+    required this.onPickBranch,
+    required this.onSignOut,
   });
 
   @override
   Widget build(BuildContext context) {
     final roleLabel = state.currentUser?['role_label']?.toString() ?? '';
+    final branch = state.branches.where((b) => b['id'] == state.activeBranchId).firstOrNull;
     // Home, Sales and Reports have their own tabs; everything else is listed here.
     const tabbed = {'overview', 'pos', 'reports'};
     return Container(
@@ -603,26 +702,52 @@ class _MorePage extends StatelessWidget {
         padding: const EdgeInsets.all(ViolaSpace.s16),
         children: [
           ViolaPanel(
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(Icons.account_circle_outlined, size: 32, color: ViolaColors.muted),
-                const SizedBox(width: ViolaSpace.s12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(userName, style: ViolaType.body16Bold),
-                      Text(
-                        '$roleLabel • ${state.isOffline ? 'Offline' : 'Connected'}',
-                        style: ViolaType.body14.copyWith(color: ViolaColors.muted),
+                Row(
+                  children: [
+                    const Icon(Icons.account_circle_outlined, size: 32, color: ViolaColors.muted),
+                    const SizedBox(width: ViolaSpace.s12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(userName, style: ViolaType.body16Bold, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          Text(
+                            '$roleLabel • ${state.isOffline ? 'Offline' : 'Connected'}',
+                            style: ViolaType.body14.copyWith(color: ViolaColors.muted),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                OutlinedButton.icon(
-                  onPressed: () => state.logout(),
-                  icon: const Icon(Icons.logout_outlined, size: 20),
-                  label: const Text('Sign out'),
+                const SizedBox(height: ViolaSpace.s12),
+                Wrap(
+                  spacing: ViolaSpace.s8,
+                  runSpacing: ViolaSpace.s8,
+                  children: [
+                    if (onPickBranch != null && branch != null)
+                      OutlinedButton.icon(
+                        onPressed: onPickBranch,
+                        icon: const Icon(Icons.storefront_outlined, size: 18),
+                        label: Text('Branch: ${branch['name']}'),
+                      ),
+                    OutlinedButton.icon(
+                      onPressed: state.isSyncing ? null : () => state.syncMenuAndOfflineQueue(),
+                      icon: const Icon(Icons.sync_outlined, size: 18),
+                      label: Text(state.isSyncing ? 'Syncing…' : 'Sync now'),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(foregroundColor: ViolaColors.danger),
+                      onPressed: onSignOut,
+                      icon: const Icon(Icons.logout_outlined, size: 18),
+                      label: const Text('Sign out'),
+                    ),
+                  ],
                 ),
               ],
             ),

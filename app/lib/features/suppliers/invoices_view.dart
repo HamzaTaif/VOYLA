@@ -127,6 +127,18 @@ class _InvoicesViewState extends State<InvoicesView> {
   }
 
   Future<void> _receive(Map<String, dynamic> inv) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Receive stock for invoice ${inv['invoice_number']}?'),
+        content: const Text('This adds all items from this invoice into your inventory.'),
+        actions: [
+          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Receive stock')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
     final id = toInt(inv['id']);
     setState(() {
       _busyReceiveId = id;
@@ -136,8 +148,9 @@ class _InvoicesViewState extends State<InvoicesView> {
     if (!mounted) return;
     setState(() {
       _busyReceiveId = null;
-      _rowMessage = err ??
-          'Stock for invoice ${inv['invoice_number']} was received into inventory.';
+      _rowMessage = err == null
+          ? 'Stock for invoice ${inv['invoice_number']} was received into inventory.'
+          : friendlyError(err);
       _rowMessageIsError = err != null;
     });
   }
@@ -371,6 +384,16 @@ class _InvoicesViewState extends State<InvoicesView> {
                   ),
                 ),
               ),
+              if (_filter != 'all' || _supplierId != null || _search.text.trim().isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => setState(() {
+                    _filter = 'all';
+                    _supplierId = null;
+                    _search.clear();
+                  }),
+                  icon: const Icon(Icons.filter_alt_off_outlined, size: 18),
+                  label: const Text('Clear filters'),
+                ),
             ],
           ),
         ],
@@ -436,8 +459,12 @@ class _InvoicesViewState extends State<InvoicesView> {
                           Text('${i['supplier_name']}',
                               style: ViolaType.body14),
                           Text(
-                              '${i['voucher_number']} · Due ${formatDay(i['due_date'])}',
-                              style: ViolaType.caption12),
+                            [
+                              if ((i['voucher_number'] ?? '').toString().isNotEmpty) '${i['voucher_number']}',
+                              if ((i['due_date'] ?? '').toString().isNotEmpty) 'Due ${formatDay(i['due_date'])}',
+                            ].join(' · '),
+                            style: ViolaType.caption12,
+                          ),
                         ],
                       ),
                     ),
@@ -567,7 +594,7 @@ class _InvoicesViewState extends State<InvoicesView> {
                     flex: 3,
                     child: Text('Status', style: ViolaType.caption12Semi)),
                 SizedBox(
-                    width: 208,
+                    width: 248,
                     child: Text('Actions',
                         textAlign: TextAlign.right,
                         style: ViolaType.caption12Semi)),
@@ -644,42 +671,42 @@ class _InvoicesViewState extends State<InvoicesView> {
                           ),
                         ),
                         SizedBox(
-                          width: 208,
+                          width: 248,
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
-                              Flexible(
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  alignment: Alignment.centerRight,
-                                  child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (_canPay(i))
-                                          OutlinedButton(
-                                              onPressed: () => _pay(i),
-                                              child:
-                                                  const Text('Record payment')),
-                                        if (_canPay(i) && _canReceive(i))
-                                          const SizedBox(width: ViolaSpace.s8),
-                                        if (_canReceive(i))
-                                          OutlinedButton(
-                                            onPressed: _busyReceiveId == id
-                                                ? null
-                                                : () => _receive(i),
-                                            child: const Text('Receive stock'),
-                                          ),
-                                        if (!_canPay(i) && !_canReceive(i))
-                                          Text('View voucher',
-                                              style: ViolaType.caption12Semi
-                                                  .copyWith(
-                                                      color:
-                                                          ViolaColors.primary)),
-                                      ]),
+                              Expanded(
+                                child: Wrap(
+                                  alignment: WrapAlignment.end,
+                                  spacing: ViolaSpace.s8,
+                                  runSpacing: ViolaSpace.s8,
+                                  children: [
+                                    if (_canPay(i))
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
+                                        ),
+                                        onPressed: () => _pay(i),
+                                        child: const Text('Pay'),
+                                      ),
+                                    if (_canReceive(i))
+                                      OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12),
+                                        ),
+                                        onPressed: _busyReceiveId == id ? null : () => _receive(i),
+                                        child: const Text('Receive'),
+                                      ),
+                                    if (!_canPay(i) && !_canReceive(i))
+                                      Text(
+                                        'View voucher',
+                                        style: ViolaType.caption12Semi.copyWith(color: ViolaColors.primary),
+                                      ),
+                                  ],
                                 ),
                               ),
-                              const Icon(Icons.chevron_right_outlined,
-                                  color: ViolaColors.subtle),
+                              const SizedBox(width: ViolaSpace.s4),
+                              const Icon(Icons.chevron_right_outlined, color: ViolaColors.subtle),
                             ],
                           ),
                         ),

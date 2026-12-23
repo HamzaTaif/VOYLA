@@ -25,7 +25,8 @@ class DateRangeValue {
   String get label {
     if (preset == 'today') return 'Today, ${formatDayShort(from)}';
     if (isSingleDay) return formatDay(from);
-    return '${formatDayTiny(from)} to ${formatDay(to)}';
+    final sameYear = from.length >= 4 && to.length >= 4 && from.substring(0, 4) == to.substring(0, 4);
+    return '${sameYear ? formatDayTiny(from) : formatDay(from)} to ${formatDay(to)}';
   }
 
   String get query => 'from_date=$from&to_date=$to';
@@ -60,21 +61,32 @@ class DateRangeBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget choice(String label, String id, VoidCallback onTap) {
+    Widget choice(String label, String id, VoidCallback onTap, {IconData? icon}) {
       final selected = value.preset == id;
+      final style = OutlinedButton.styleFrom(
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16),
+        backgroundColor: selected ? ViolaColors.primaryTint : ViolaColors.surface,
+        foregroundColor: selected ? ViolaColors.primary : ViolaColors.ink,
+        side: BorderSide(
+          color: selected ? ViolaColors.primary : ViolaColors.borderStrong,
+          width: selected ? 1.5 : 1,
+        ),
+      );
       return Semantics(
         selected: selected,
         button: true,
         label: '$label${selected ? ', selected' : ''}',
         child: ExcludeSemantics(
-          child: selected
-              ? ElevatedButton(
-                  style: ElevatedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16)),
+          child: icon != null
+              ? OutlinedButton.icon(
+                  style: style,
                   onPressed: onTap,
-                  child: Text(label),
+                  icon: Icon(icon, size: 18),
+                  label: Text(label),
                 )
               : OutlinedButton(
-                  style: OutlinedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s16)),
+                  style: style,
                   onPressed: onTap,
                   child: Text(label),
                 ),
@@ -90,7 +102,7 @@ class DateRangeBar extends StatelessWidget {
         if (showToday) choice('Today', 'today', () => onChanged(DateRangeValue.today())),
         choice('7 days', '7d', () => onChanged(DateRangeValue.lastDays(7))),
         choice('30 days', '30d', () => onChanged(DateRangeValue.lastDays(30))),
-        choice('Custom', 'custom', () => _pickCustom(context)),
+        choice('Custom', 'custom', () => _pickCustom(context), icon: Icons.date_range_outlined),
       ],
     );
   }

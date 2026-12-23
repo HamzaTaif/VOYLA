@@ -25,7 +25,14 @@ class ViolaAppState extends ChangeNotifier {
   String? statusBanner;
 
   WebSocketChannel? _ws;
+  StreamSubscription<dynamic>? _wsSub;
+  Timer? _wsReconnectTimer;
+  int _wsAttempt = 0;
+  bool _disposed = false;
+  bool _refreshingMenu = false;
+  bool _refreshingSession = false;
   int realtimeTick = 0;
+  String? lastRealtimeEvent;
 
   static const defaultServerUrl = String.fromEnvironment(
     'VIOLA_API_URL',
@@ -73,6 +80,7 @@ class ViolaAppState extends ChangeNotifier {
     if (api.token != null && api.token!.isNotEmpty) {
       try {
         await refreshSession();
+        _connectWebSocket();
         await syncMenuAndOfflineQueue();
       } catch (_) {
         // Stay gracefully on login if token expired
@@ -86,6 +94,16 @@ class ViolaAppState extends ChangeNotifier {
     api.baseUrl = url.trim();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_serverUrlKey, api.baseUrl);
+    notifyListeners();
+  }
+
+  void setActiveBranch(int branchId) {
+    if (activeBranchId == branchId) return;
+    activeBranchId = branchId;
+    final matchingReg = registers.where((r) => r['branch_id'] == branchId).firstOrNull;
+    if (matchingReg != null) {
+      activeRegisterId = matchingReg['id'] as int;
+    }
     notifyListeners();
   }
 
@@ -109,10 +127,10 @@ class ViolaAppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
-    _ws?.sink.close();
-    _ws = null;
+    _closeWebSocket();
     api.token = null;
     currentUser = null;
+    lastRealtimeEvent = null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_tokenKey);
     notifyListeners();
@@ -123,10 +141,17 @@ class ViolaAppState extends ChangeNotifier {
     branches = (me['branches'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     registers = (me['registers'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     if (branches.isNotEmpty) {
-      activeBranchId = (currentUser?['branch_id'] as int?) ?? (branches.first['id'] as int);
+      final hasCurrent = branches.any((b) => b['id'] == activeBranchId);
+      if (!hasCurrent) {
+        activeBranchId = (currentUser?['branch_id'] as int?) ?? (branches.first['id'] as int);
+      }
     }
     if (registers.isNotEmpty) {
-      activeRegisterId = registers.first['id'] as int;
+      final hasCurrentReg = registers.any((r) => r['id'] == activeRegisterId && r['branch_id'] == activeBranchId);
+      if (!hasCurrentReg) {
+        final branchReg = registers.where((r) => r['branch_id'] == activeBranchId).firstOrNull;
+        activeRegisterId = (branchReg ?? registers.first)['id'] as int;
+      }
     }
     isOffline = false;
     lastSyncedAt = DateTime.now().toUtc();
@@ -165,6 +190,9 @@ class ViolaAppState extends ChangeNotifier {
       if (syncedCount > 0) {
         statusBanner = 'Synced $syncedCount offline sale(s) to server safely.';
       }
+      if (_ws == null) {
+        _connectWebSocket();
+      }
     } catch (_) {
       isOffline = true;
     } finally {
@@ -180,30 +208,102 @@ class ViolaAppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _closeWebSocket() {
+    _wsReconnectTimer?.cancel();
+    _wsReconnectTimer = null;
+    _wsSub?.cancel();
+    _wsSub = null;
+    _ws?.sink.close();
+    _ws = null;
+  }
+
   void _connectWebSocket() {
+    if (_disposed || !isAuthenticated) return;
     try {
-      _ws?.sink.close();
+      _closeWebSocket();
       final wsUrl = api.normalizedBaseUrl.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
       _ws = WebSocketChannel.connect(Uri.parse('$wsUrl/ws'));
-      _ws!.stream.listen(
+      _wsSub = _ws!.stream.listen(
         (msg) {
+          _wsAttempt = 0;
           try {
             final decoded = jsonDecode(msg.toString());
             if (decoded is Map<String, dynamic>) {
-              realtimeTick++;
-              lastSyncedAt = DateTime.now().toUtc();
-              notifyListeners();
+              handleRealtimeEvent(decoded['event']?.toString());
             }
           } catch (_) {}
         },
-        onError: (_) {},
+        onError: (_) => _scheduleWsReconnect(),
+        onDone: _scheduleWsReconnect,
       );
-    } catch (_) {}
+    } catch (_) {
+      _scheduleWsReconnect();
+    }
+  }
+
+  void _scheduleWsReconnect() {
+    if (_disposed || !isAuthenticated) return;
+    _wsSub?.cancel();
+    _wsSub = null;
+    _ws = null;
+    if (_wsReconnectTimer?.isActive ?? false) return;
+    const delays = [2, 4, 8, 15, 30];
+    final delaySec = delays[_wsAttempt.clamp(0, delays.length - 1)];
+    _wsAttempt++;
+    _wsReconnectTimer = Timer(Duration(seconds: delaySec), _connectWebSocket);
+  }
+
+  @visibleForTesting
+  void handleRealtimeEvent(String? event) {
+    if (event != null && event.isNotEmpty) {
+      lastRealtimeEvent = event;
+    }
+    realtimeTick++;
+    lastSyncedAt = DateTime.now().toUtc();
+    isOffline = false;
+    notifyListeners();
+    if (event == 'menu.updated') {
+      unawaited(_refreshMenuCacheQuiet());
+    } else if (event == 'settings.updated' || event == 'staff.updated') {
+      unawaited(_refreshSessionQuiet());
+    }
+  }
+
+  Future<void> _refreshMenuCacheQuiet() async {
+    if (_refreshingMenu || !isAuthenticated) return;
+    _refreshingMenu = true;
+    try {
+      final menu = await api.get('/api/menu');
+      cachedMenu = menu;
+      await offline.saveMenuCache(menu);
+    } catch (_) {
+    } finally {
+      _refreshingMenu = false;
+    }
+  }
+
+  Future<void> _refreshSessionQuiet() async {
+    if (_refreshingSession || !isAuthenticated) return;
+    _refreshingSession = true;
+    try {
+      await refreshSession();
+    } catch (_) {
+    } finally {
+      _refreshingSession = false;
+    }
   }
 
   void clearBanner() {
     statusBanner = null;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _closeWebSocket();
+    navRequest.dispose();
+    super.dispose();
   }
 }
 

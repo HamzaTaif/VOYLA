@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/files/save_file.dart';
@@ -6,6 +7,7 @@ import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/receipt_dialog.dart';
+import '../tables/screen_controls.dart' show showViolaForm, errorText;
 
 class _Section {
   final String id;
@@ -27,6 +29,8 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   String _section = '';
   int _lastNavId = 0;
+  int _lastTick = 0;
+  Timer? _tickDebounce;
 
   Map<String, dynamic>? _business;
   List<Map<String, dynamic>> _branches = [];
@@ -80,6 +84,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     _section = _sections.first.id;
+    _lastTick = s.realtimeTick;
+    s.addListener(_onAppState);
     s.navRequest.addListener(_onNav);
     _onNav();
     _load();
@@ -87,11 +93,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _tickDebounce?.cancel();
+    s.removeListener(_onAppState);
     s.navRequest.removeListener(_onNav);
     for (final c in _bizCtrls.values) {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _onAppState() {
+    if (!mounted) return;
+    if (s.realtimeTick != _lastTick) {
+      _lastTick = s.realtimeTick;
+      final ev = s.lastRealtimeEvent;
+      if (ev == 'settings.updated' || ev == 'staff.updated' || ev == 'order.completed' || ev == null) {
+        _tickDebounce?.cancel();
+        _tickDebounce = Timer(const Duration(seconds: 1), () {
+          if (mounted) _load(silent: true);
+        });
+      }
+    }
+    setState(() {});
   }
 
   void _onNav() {
@@ -109,11 +132,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (id == 'access' && _users.isEmpty && !_accessLoading) _loadAccess();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
     try {
       final bizFut = s.api.get('/api/settings/business');
       final printersFut = s.api.get('/api/printers');
@@ -125,20 +150,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final printersRes = await printersFut;
       final conflictsRes = await conflictsFut;
 
+      final prevBiz = _business ?? {};
       _business = res['business'] as Map<String, dynamic>?;
       _branches = (res['branches'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       _printers = (printersRes['printers'] as List? ?? []).cast<Map<String, dynamic>>();
       _conflicts = (conflictsRes['conflicts'] as List? ?? []).cast<Map<String, dynamic>>();
       final b = _business ?? {};
       for (final e in _bizCtrls.entries) {
-        e.value.text = (b[e.key] ?? '').toString();
+        // Don't overwrite fields while the user has unsaved edits in them during background sync.
+        final prevVal = (prevBiz[e.key] ?? '').toString();
+        if (!silent || e.value.text == prevVal) {
+          e.value.text = (b[e.key] ?? '').toString();
+        }
       }
     } catch (e) {
-      _loadError = e.toString();
+      if (!silent) _loadError = e.toString();
     } finally {
       if (mounted) setState(() => _loading = false);
     }
-    if (_section == 'access' && _users.isEmpty) _loadAccess();
+    if (_section == 'access' && (_users.isEmpty || silent)) _loadAccess();
   }
 
   Future<void> _loadAccess() async {
@@ -234,45 +264,64 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final phoneCtrl = TextEditingController();
     final taxCtrl = TextEditingController(text: (_business?['default_tax_rate'] ?? '16').toString());
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Add branch'),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Branch code (e.g. ISB-F6)')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Branch name')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: cityCtrl, decoration: const InputDecoration(labelText: 'City')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address (optional)')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone (optional)')),
-                const SizedBox(height: ViolaSpace.s12),
-                TextField(
-                  controller: taxCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Sales tax rate (%)'),
-                ),
-              ],
-            ),
+    final ok = await showViolaForm(
+      context,
+      title: 'Add branch',
+      subtitle: 'Create a new café location.',
+      confirmLabel: 'Add branch',
+      fullScreenOnPhone: true,
+      builder: (_, __, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: codeCtrl,
+            autofocus: true,
+            textCapitalization: TextCapitalization.characters,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Branch code (e.g. ISB-F6)'),
           ),
-        ),
-        actions: [
-          OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Add branch')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: nameCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Branch name'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: cityCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'City'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: addrCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Address (optional)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: phoneCtrl,
+            keyboardType: TextInputType.phone,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Phone (optional)'),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: taxCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Sales tax rate (%)'),
+          ),
         ],
       ),
-    );
-    if (ok == true) {
-      try {
+      onSubmit: () async {
         if (codeCtrl.text.trim().isEmpty || nameCtrl.text.trim().isEmpty) {
-          throw Exception('Branch code and name are required.');
+          return 'Branch code and name are required.';
+        }
+        final tax = num.tryParse(taxCtrl.text.trim());
+        if (tax == null || tax < 0 || tax > 100) {
+          return 'Sales tax rate must be between 0 and 100.';
         }
         await s.api.post('/api/branches', {
           'code': codeCtrl.text.trim().toUpperCase(),
@@ -280,27 +329,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'city': cityCtrl.text.trim(),
           'address': addrCtrl.text.trim(),
           'phone': phoneCtrl.text.trim(),
-          'tax_rate': num.tryParse(taxCtrl.text.trim()) ?? 16.0,
+          'tax_rate': tax,
           'kpra_route_mode': 'simulator',
         });
         await s.refreshSession();
-        await _load();
-        if (mounted) showToast(context, 'Branch added.');
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     codeCtrl.dispose();
     nameCtrl.dispose();
     cityCtrl.dispose();
     addrCtrl.dispose();
     phoneCtrl.dispose();
     taxCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, 'Branch added.');
+      await _load();
+    }
   }
 
   Future<void> _editBranchKpra(Map<String, dynamic> br) async {
     String mode = br['kpra_route_mode'] as String? ?? 'simulator';
     bool kpraEnabled = br['kpra_enabled'] != false;
+    var obscureKey = true;
     final nameCtrl = TextEditingController(text: br['name']?.toString() ?? '');
     final addrCtrl = TextEditingController(text: br['address']?.toString() ?? '');
     final phoneCtrl = TextEditingController(text: br['phone']?.toString() ?? '');
@@ -313,73 +364,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
       text: savedUtil.isEmpty ? 'http://localhost:3000/api/invoice' : savedUtil,
     );
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text('Branch & KPRA: ${br['name']}'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Branch name')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: addrCtrl, decoration: const InputDecoration(labelText: 'Address')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Phone')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: taxCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Tax rate (%)'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('KPRA tax invoicing enabled'),
-                    value: kpraEnabled,
-                    onChanged: (v) => setDlg(() => kpraEnabled = v),
-                  ),
-                  const SizedBox(height: ViolaSpace.s8),
-                  DropdownButtonFormField<String>(
-                    initialValue: KpraRouteMode.values.any((m) => m.code == mode) ? mode : 'simulator',
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'KPRA submission route'),
-                    items: KpraRouteMode.values.map((m) => DropdownMenuItem(value: m.code, child: Text(m.label))).toList(),
-                    onChanged: (v) => setDlg(() => mode = v ?? mode),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: ntnCtrl, decoration: const InputDecoration(labelText: 'KPRA NTN')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: posCtrl, decoration: const InputDecoration(labelText: 'KPRA POS ID')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: keyCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'KPRA API key (leave blank to keep saved key)'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: utilCtrl, decoration: const InputDecoration(labelText: 'Windows utility address')),
-                ],
-              ),
-            ),
+    final ok = await showViolaForm(
+      context,
+      title: 'Branch & KPRA: ${br['name']}',
+      confirmLabel: 'Save changes',
+      fullScreenOnPhone: true,
+      builder: (_, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(controller: nameCtrl, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Branch name')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: addrCtrl, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Address (optional)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Phone (optional)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: taxCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Tax rate (%)'),
           ),
-          actions: [
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save')),
+          const SizedBox(height: ViolaSpace.s8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('KPRA tax invoicing enabled'),
+            value: kpraEnabled,
+            onChanged: (v) {
+              kpraEnabled = v;
+              refresh();
+            },
+          ),
+          if (kpraEnabled) ...[
+            const SizedBox(height: ViolaSpace.s8),
+            DropdownButtonFormField<String>(
+              initialValue: KpraRouteMode.values.any((m) => m.code == mode) ? mode : 'simulator',
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'KPRA submission route'),
+              items: KpraRouteMode.values.map((m) => DropdownMenuItem(value: m.code, child: Text(m.label))).toList(),
+              onChanged: (v) {
+                mode = v ?? mode;
+                refresh();
+              },
+            ),
+            if (mode != 'simulator') ...[
+              const SizedBox(height: ViolaSpace.s12),
+              TextField(controller: ntnCtrl, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'KPRA NTN')),
+              const SizedBox(height: ViolaSpace.s12),
+              TextField(controller: posCtrl, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'KPRA POS ID')),
+              const SizedBox(height: ViolaSpace.s12),
+              TextField(
+                controller: keyCtrl,
+                obscureText: obscureKey,
+                textInputAction: mode == 'windows_utility' ? TextInputAction.next : TextInputAction.done,
+                decoration: InputDecoration(
+                  labelText: 'KPRA API key (leave blank to keep saved key)',
+                  suffixIcon: IconButton(
+                    tooltip: obscureKey ? 'Show key' : 'Hide key',
+                    onPressed: () {
+                      obscureKey = !obscureKey;
+                      refresh();
+                    },
+                    icon: Icon(obscureKey ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                  ),
+                ),
+              ),
+            ],
+            if (mode == 'windows_utility') ...[
+              const SizedBox(height: ViolaSpace.s12),
+              TextField(
+                controller: utilCtrl,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => submit(),
+                decoration: const InputDecoration(labelText: 'Windows utility address'),
+              ),
+            ],
           ],
-        ),
+        ],
       ),
-    );
-    if (ok == true) {
-      try {
+      onSubmit: () async {
+        if (nameCtrl.text.trim().isEmpty) return 'Branch name is required.';
+        final tax = num.tryParse(taxCtrl.text.trim());
+        if (tax == null || tax < 0 || tax > 100) return 'Tax rate must be between 0 and 100.';
         await s.api.put('/api/branches/${br['id']}', {
           'name': nameCtrl.text.trim(),
           'address': addrCtrl.text.trim(),
           'phone': phoneCtrl.text.trim(),
-          'tax_rate': num.tryParse(taxCtrl.text.trim()),
+          'tax_rate': tax,
           'kpra_enabled': kpraEnabled,
           'kpra_route_mode': mode,
           'kpra_ntn': ntnCtrl.text.trim(),
@@ -388,12 +458,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           'kpra_utility_url': utilCtrl.text.trim(),
         });
         await s.refreshSession();
-        if (mounted) showToast(context, 'Branch and KPRA settings saved.');
-        _load();
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     nameCtrl.dispose();
     addrCtrl.dispose();
     phoneCtrl.dispose();
@@ -402,6 +469,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     posCtrl.dispose();
     keyCtrl.dispose();
     utilCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, 'Branch and KPRA settings saved.');
+      _load();
+    }
   }
 
   Future<void> _openPrinterForm([Map<String, dynamic>? existing]) async {
@@ -416,96 +487,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
     String conn = existing?['connection_type']?.toString() ?? 'network';
     bool isDef = existing?['is_default'] == true;
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: Text(editing ? 'Edit printer' : 'Add printer'),
-          content: SizedBox(
-            width: 440,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Printer name')),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<String>(
-                    initialValue: role,
-                    decoration: const InputDecoration(labelText: 'Role'),
-                    items: const [
-                      DropdownMenuItem(value: 'receipt', child: Text('Customer receipt')),
-                      DropdownMenuItem(value: 'kitchen', child: Text('Kitchen ticket')),
-                    ],
-                    onChanged: (v) => setDlg(() => role = v ?? 'receipt'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<String>(
-                    initialValue: station,
-                    decoration: const InputDecoration(labelText: 'Station'),
-                    items: const [
-                      DropdownMenuItem(value: 'all', child: Text('All')),
-                      DropdownMenuItem(value: 'espresso_bar', child: Text('Espresso bar')),
-                      DropdownMenuItem(value: 'hot_kitchen', child: Text('Hot kitchen')),
-                      DropdownMenuItem(value: 'bakery', child: Text('Bakery')),
-                    ],
-                    onChanged: (v) => setDlg(() => station = v ?? 'all'),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<int>(
-                    initialValue: width == 58 ? 58 : 80,
-                    decoration: const InputDecoration(labelText: 'Paper width'),
-                    items: const [
-                      DropdownMenuItem(value: 80, child: Text('80 mm')),
-                      DropdownMenuItem(value: 58, child: Text('58 mm')),
-                    ],
-                    onChanged: (v) => setDlg(() => width = v ?? 80),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<String>(
-                    initialValue: conn,
-                    decoration: const InputDecoration(labelText: 'Connection type'),
-                    items: const [
-                      DropdownMenuItem(value: 'network', child: Text('Network TCP/IP')),
-                      DropdownMenuItem(value: 'windows_spooler', child: Text('Windows printer')),
-                      DropdownMenuItem(value: 'simulated', child: Text('Simulated (no paper)')),
-                    ],
-                    onChanged: (v) => setDlg(() => conn = v ?? 'network'),
-                  ),
-                  if (conn == 'network') ...[
-                    const SizedBox(height: ViolaSpace.s12),
-                    TextField(controller: hostCtrl, decoration: const InputDecoration(labelText: 'Printer IP address')),
-                    const SizedBox(height: ViolaSpace.s12),
-                    TextField(
-                      controller: portCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Port (usually 9100)'),
-                    ),
-                  ],
-                  if (conn == 'windows_spooler') ...[
-                    const SizedBox(height: ViolaSpace.s12),
-                    TextField(controller: devCtrl, decoration: const InputDecoration(labelText: 'Windows printer name')),
-                  ],
-                  const SizedBox(height: ViolaSpace.s8),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Default printer for this role'),
-                    value: isDef,
-                    onChanged: (v) => setDlg(() => isDef = v),
-                  ),
-                ],
-              ),
-            ),
+    final ok = await showViolaForm(
+      context,
+      title: editing ? 'Edit printer' : 'Add printer',
+      confirmLabel: 'Save printer',
+      fullScreenOnPhone: true,
+      builder: (_, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            controller: nameCtrl,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Printer name'),
           ),
-          actions: [
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text(editing ? 'Save' : 'Add')),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<String>(
+            initialValue: role,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Role'),
+            items: const [
+              DropdownMenuItem(value: 'receipt', child: Text('Customer receipt')),
+              DropdownMenuItem(value: 'kitchen', child: Text('Kitchen ticket')),
+            ],
+            onChanged: (v) {
+              role = v ?? 'receipt';
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<String>(
+            initialValue: station,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Station'),
+            items: const [
+              DropdownMenuItem(value: 'all', child: Text('All stations')),
+              DropdownMenuItem(value: 'espresso_bar', child: Text('Espresso bar')),
+              DropdownMenuItem(value: 'hot_kitchen', child: Text('Hot kitchen')),
+              DropdownMenuItem(value: 'bakery', child: Text('Bakery')),
+            ],
+            onChanged: (v) {
+              station = v ?? 'all';
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<int>(
+            initialValue: width == 58 ? 58 : 80,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Paper width'),
+            items: const [
+              DropdownMenuItem(value: 80, child: Text('80 mm')),
+              DropdownMenuItem(value: 58, child: Text('58 mm')),
+            ],
+            onChanged: (v) {
+              width = v ?? 80;
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<String>(
+            initialValue: conn,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Connection type'),
+            items: const [
+              DropdownMenuItem(value: 'network', child: Text('Network TCP/IP')),
+              DropdownMenuItem(value: 'windows_spooler', child: Text('Windows printer')),
+              DropdownMenuItem(value: 'simulated', child: Text('Simulated (no paper)')),
+            ],
+            onChanged: (v) {
+              conn = v ?? 'network';
+              refresh();
+            },
+          ),
+          if (conn == 'network') ...[
+            const SizedBox(height: ViolaSpace.s12),
+            TextField(controller: hostCtrl, textInputAction: TextInputAction.next, decoration: const InputDecoration(labelText: 'Printer IP address')),
+            const SizedBox(height: ViolaSpace.s12),
+            TextField(
+              controller: portCtrl,
+              keyboardType: TextInputType.number,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(labelText: 'Port (usually 9100)'),
+            ),
           ],
-        ),
+          if (conn == 'windows_spooler') ...[
+            const SizedBox(height: ViolaSpace.s12),
+            TextField(
+              controller: devCtrl,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => submit(),
+              decoration: const InputDecoration(labelText: 'Windows printer name'),
+            ),
+          ],
+          const SizedBox(height: ViolaSpace.s8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Default printer for this role'),
+            value: isDef,
+            onChanged: (v) {
+              isDef = v;
+              refresh();
+            },
+          ),
+        ],
       ),
-    );
-    if (ok == true) {
-      try {
-        if (nameCtrl.text.trim().isEmpty) throw Exception('Printer name is required.');
+      onSubmit: () async {
+        if (nameCtrl.text.trim().isEmpty) return 'Printer name is required.';
+        if (conn == 'network' && hostCtrl.text.trim().isEmpty) return 'Enter the printer IP address.';
+        if (conn == 'windows_spooler' && devCtrl.text.trim().isEmpty) return 'Enter the Windows printer name.';
         final body = {
           'branch_id': s.activeBranchId,
           'name': nameCtrl.text.trim(),
@@ -523,16 +613,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         } else {
           await s.api.post('/api/printers', body);
         }
-        await _load();
-        if (mounted) showToast(context, editing ? 'Printer updated.' : 'Printer added.');
-      } catch (e) {
-        if (mounted) showToast(context, e.toString(), isError: true);
-      }
-    }
+        return null;
+      },
+    );
     nameCtrl.dispose();
     hostCtrl.dispose();
     portCtrl.dispose();
     devCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, editing ? 'Printer updated.' : 'Printer added.');
+      await _load();
+    }
   }
 
   Future<void> _deletePrinter(Map<String, dynamic> p) async {
@@ -543,7 +634,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         content: const Text('This removes the printer configuration.'),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Remove'),
+          ),
         ],
       ),
     );
@@ -553,7 +648,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await _load();
       if (mounted) showToast(context, 'Printer removed.');
     } catch (e) {
-      if (mounted) showToast(context, e.toString(), isError: true);
+      if (mounted) showToast(context, errorText(e), isError: true);
     }
   }
 
@@ -656,34 +751,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
             decoration: InputDecoration(labelText: label),
           ),
         );
-    return ViolaPanel(
-      title: 'Business details',
-      trailing: Text('PKR • Asia/Karachi (PKT)', style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          field('name', 'Business name'),
-          field('legal_name', 'Legal name'),
-          field('ntn', 'NTN'),
-          field('strn', 'STRN'),
-          field('phone', 'Phone'),
-          field('email', 'Email'),
-          field('default_tax_rate', 'Sales tax rate (%)', numeric: true),
-          field('loyalty_earn_pkr_per_point', 'PKR spent per loyalty point earned', numeric: true),
-          field('loyalty_redeem_pkr_per_point', 'PKR value per loyalty point redeemed', numeric: true),
-          field('receipt_header', 'Receipt header', lines: 2),
-          field('receipt_footer', 'Receipt footer', lines: 2),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ElevatedButton.icon(
-              onPressed: _bizSaving ? null : _saveBusiness,
-              icon: _bizSaving
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.save_outlined, size: 20),
-              label: Text(_bizSaving ? 'Saving…' : 'Save business details'),
-            ),
+    return Align(
+      alignment: Alignment.topLeft,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 640),
+        child: ViolaPanel(
+          title: 'Business details',
+          trailing: Text('PKR • Pakistan time (PKT)', style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              field('name', 'Business name'),
+              field('legal_name', 'Legal name'),
+              field('ntn', 'NTN (National Tax Number)'),
+              field('strn', 'STRN (Sales Tax Registration Number)'),
+              field('phone', 'Phone'),
+              field('email', 'Email'),
+              field('default_tax_rate', 'Sales tax rate (%)', numeric: true),
+              field('loyalty_earn_pkr_per_point', 'PKR spent per loyalty point earned', numeric: true),
+              field('loyalty_redeem_pkr_per_point', 'PKR value per loyalty point redeemed', numeric: true),
+              field('receipt_header', 'Receipt header', lines: 2),
+              field('receipt_footer', 'Receipt footer', lines: 2),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: ElevatedButton.icon(
+                  onPressed: _bizSaving ? null : _saveBusiness,
+                  icon: _bizSaving
+                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.save_outlined, size: 20),
+                  label: Text(_bizSaving ? 'Saving…' : 'Save business details'),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -698,27 +799,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onAction: _addBranch,
       );
     }
+    final phone = isPhoneWidth(context);
     return ViolaPanel(
-      title: 'Branches & KPRA connection',
+      title: 'Branches & KPRA',
       trailing: ElevatedButton.icon(
         onPressed: _addBranch,
         icon: const Icon(Icons.add_outlined, size: 18),
-        label: const Text('Add branch'),
+        label: Text(phone ? 'Add' : 'Add branch'),
       ),
       child: Column(
         children: [
           for (var i = 0; i < _branches.length; i++) ...[
             if (i > 0) const Divider(),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              minVerticalPadding: ViolaSpace.s8,
-              title: Text('${_branches[i]['name']} (${_branches[i]['code']})', style: ViolaType.body16Semi),
-              subtitle: Text(
-                'Tax: ${_branches[i]['tax_rate']}% • Route: ${prettyCode(_branches[i]['kpra_route_mode'])} • POS ID: ${_branches[i]['kpra_pos_id'] ?? '-'} • '
-                'API key: ${_branches[i]['kpra_key_configured'] == true ? 'saved' : 'not set'}',
-                style: ViolaType.body14.copyWith(color: ViolaColors.muted),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${_branches[i]['name']} (${_branches[i]['code']})', style: ViolaType.body16Semi),
+                            const SizedBox(height: ViolaSpace.s4),
+                            Text(
+                              'Tax: ${_branches[i]['tax_rate']}% • Route: ${prettyCode(_branches[i]['kpra_route_mode'])} • '
+                              'POS ID: ${(_branches[i]['kpra_pos_id'] ?? '').toString().trim().isEmpty ? 'Not set' : _branches[i]['kpra_pos_id']} • '
+                              'API key: ${_branches[i]['kpra_key_configured'] == true ? 'Saved' : 'Not set'}',
+                              style: ViolaType.body14.copyWith(color: ViolaColors.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!phone) ...[
+                        const SizedBox(width: ViolaSpace.s12),
+                        OutlinedButton(onPressed: () => _editBranchKpra(_branches[i]), child: const Text('Edit')),
+                      ],
+                    ],
+                  ),
+                  if (phone) ...[
+                    const SizedBox(height: ViolaSpace.s8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton(onPressed: () => _editBranchKpra(_branches[i]), child: const Text('Edit branch & KPRA')),
+                    ),
+                  ],
+                ],
               ),
-              trailing: OutlinedButton(onPressed: () => _editBranchKpra(_branches[i]), child: const Text('Edit')),
             ),
           ],
         ],
@@ -736,46 +866,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
         onAction: () => _openPrinterForm(),
       );
     }
+    final phone = isPhoneWidth(context);
     return ViolaPanel(
-      title: 'Receipt and kitchen printers (58 mm and 80 mm)',
+      title: phone ? 'Printers (58/80 mm)' : 'Receipt and kitchen printers (58 mm and 80 mm)',
       trailing: ElevatedButton.icon(
         onPressed: () => _openPrinterForm(),
         icon: const Icon(Icons.add_outlined, size: 18),
-        label: const Text('Add printer'),
+        label: Text(phone ? 'Add' : 'Add printer'),
       ),
       child: Column(
         children: [
           for (var i = 0; i < _printers.length; i++) ...[
             if (i > 0) const Divider(),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              minVerticalPadding: ViolaSpace.s8,
-              title: Text('${_printers[i]['name']} • ${_printers[i]['paper_width_mm']} mm', style: ViolaType.body16Semi),
-              subtitle: Text(
-                '${prettyCode(_printers[i]['role'])} • Station: ${_printers[i]['station']} • '
-                '${_printers[i]['connection_type'] == 'simulated' ? 'Simulated (no paper)' : '${prettyCode(_printers[i]['connection_type'])} ${_printers[i]['host']}:${_printers[i]['port']}'}',
-                style: ViolaType.body14.copyWith(color: ViolaColors.muted),
-              ),
-              trailing: Wrap(
+            Builder(builder: (_) {
+              final p = _printers[i];
+              final conn = (p['connection_type'] ?? '').toString();
+              final connLabel = switch (conn) {
+                'simulated' => 'Simulated (no paper)',
+                'windows_spooler' => 'Windows printer: ${(p['device_name'] ?? '').toString().trim().isEmpty ? 'Default' : p['device_name']}',
+                _ => '${prettyCode(conn)} ${p['host']}:${p['port']}',
+              };
+              final actions = Wrap(
                 spacing: ViolaSpace.s8,
+                runSpacing: ViolaSpace.s8,
                 children: [
-                  OutlinedButton(
-                    onPressed: () => _openPrinterForm(_printers[i]),
-                    child: const Text('Edit'),
-                  ),
+                  OutlinedButton(onPressed: () => _openPrinterForm(p), child: const Text('Edit')),
                   OutlinedButton.icon(
-                    onPressed: () => _testPrinter(_printers[i]),
+                    onPressed: () => _testPrinter(p),
                     icon: const Icon(Icons.print_outlined, size: 18),
                     label: const Text('Test'),
                   ),
                   IconButton(
                     tooltip: 'Remove printer',
-                    onPressed: () => _deletePrinter(_printers[i]),
+                    onPressed: () => _deletePrinter(p),
                     icon: const Icon(Icons.delete_outline, color: ViolaColors.danger),
                   ),
                 ],
-              ),
-            ),
+              );
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${p['name']} • ${p['paper_width_mm']} mm', style: ViolaType.body16Semi),
+                              const SizedBox(height: ViolaSpace.s4),
+                              Text(
+                                '${prettyCode(p['role'])} • ${prettyCode(p['station'])} • $connLabel',
+                                style: ViolaType.body14.copyWith(color: ViolaColors.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!phone) ...[const SizedBox(width: ViolaSpace.s12), actions],
+                      ],
+                    ),
+                    if (phone) ...[const SizedBox(height: ViolaSpace.s8), actions],
+                  ],
+                ),
+              );
+            }),
           ],
         ],
       ),
@@ -798,7 +954,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       );
       _load();
     } catch (e) {
-      if (mounted) showToast(context, 'Test print failed: $e', isError: true);
+      if (mounted) showToast(context, 'Test print failed: ${errorText(e)}', isError: true);
     }
   }
 
@@ -806,31 +962,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_conflicts.isEmpty) {
       return const EmptyStatePanel(icon: Icons.inbox_outlined, title: 'No sync conflicts', message: 'Sales made offline were saved without clashes.');
     }
+    final phone = isPhoneWidth(context);
     return ViolaPanel(
       title: 'Offline sales needing review',
       child: Column(
         children: [
           for (var i = 0; i < _conflicts.length; i++) ...[
             if (i > 0) const Divider(),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              minVerticalPadding: ViolaSpace.s8,
-              title: Text(prettyCode(_conflicts[i]['conflict_type']), style: ViolaType.body16Semi),
-              subtitle: Text(_conflicts[i]['summary'].toString(), style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
-              trailing: _conflicts[i]['status'] == 'open'
-                  ? ElevatedButton(
-                      onPressed: () async {
-                        try {
-                          await s.api.post('/api/sync/conflicts/${_conflicts[i]['id']}/resolve', {'resolution_note': 'Reviewed by manager'});
-                          if (mounted) showToast(context, 'Conflict marked as reviewed.');
-                          _load();
-                        } catch (e) {
-                          if (mounted) showToast(context, e.toString(), isError: true);
-                        }
-                      },
-                      child: const Text('Mark reviewed'),
-                    )
-                  : StatusPill.fromStatus(_conflicts[i]['status'].toString()),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(prettyCode(_conflicts[i]['conflict_type']), style: ViolaType.body16Semi),
+                            const SizedBox(height: ViolaSpace.s4),
+                            Text(_conflicts[i]['summary'].toString(), style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
+                          ],
+                        ),
+                      ),
+                      if (!phone) ...[
+                        const SizedBox(width: ViolaSpace.s12),
+                        _conflicts[i]['status'] == 'open'
+                            ? ElevatedButton(
+                                onPressed: () async {
+                                  try {
+                                    await s.api.post('/api/sync/conflicts/${_conflicts[i]['id']}/resolve', {'resolution_note': 'Reviewed by manager'});
+                                    if (mounted) showToast(context, 'Conflict marked as reviewed.');
+                                    _load();
+                                  } catch (e) {
+                                    if (mounted) showToast(context, errorText(e), isError: true);
+                                  }
+                                },
+                                child: const Text('Mark reviewed'),
+                              )
+                            : StatusPill.fromStatus(_conflicts[i]['status'].toString()),
+                      ],
+                    ],
+                  ),
+                  if (phone) ...[
+                    const SizedBox(height: ViolaSpace.s8),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: _conflicts[i]['status'] == 'open'
+                          ? ElevatedButton(
+                              onPressed: () async {
+                                try {
+                                  await s.api.post('/api/sync/conflicts/${_conflicts[i]['id']}/resolve', {'resolution_note': 'Reviewed by manager'});
+                                  if (mounted) showToast(context, 'Conflict marked as reviewed.');
+                                  _load();
+                                } catch (e) {
+                                  if (mounted) showToast(context, errorText(e), isError: true);
+                                }
+                              },
+                              child: const Text('Mark reviewed'),
+                            )
+                          : StatusPill.fromStatus(_conflicts[i]['status'].toString()),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ],
         ],
@@ -1002,7 +1199,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       label: Text(_accessSaving ? 'Saving…' : 'Save access'),
                     ),
                     OutlinedButton(
-                      onPressed: _accessSaving ? null : () => _saveAccess(reset: true),
+                      onPressed: _accessSaving
+                          ? null
+                          : () async {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: Text('Reset ${selected['full_name']}\'s permissions?'),
+                                  content: const Text('This restores the default permissions for a Manager.'),
+                                  actions: [
+                                    OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+                                    ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reset to default')),
+                                  ],
+                                ),
+                              );
+                              if (ok == true) await _saveAccess(reset: true);
+                            },
                       child: const Text('Reset to default'),
                     ),
                   ],

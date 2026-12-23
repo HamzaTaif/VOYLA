@@ -193,10 +193,14 @@ class _TablesScreenState extends State<TablesScreen> {
 
   Map<String, dynamic>? _tableById(int id) => _tables.where((t) => toInt(t['id']) == id).firstOrNull;
 
-  String _tableName(Map<String, dynamic> t) => 'Table ${t['table_number']}';
+  String _tableName(Map<String, dynamic> t) {
+    final raw = (t['table_number'] ?? '').toString().trim();
+    if (raw.isEmpty) return 'Table';
+    return RegExp(r'^\d+$').hasMatch(raw) ? 'Table $raw' : raw;
+  }
 
   String _tableOption(Map<String, dynamic> t) =>
-      '${_tableName(t)} · ${t['floor_area']} · seats ${t['capacity']}';
+      '${_tableName(t)} · ${t['floor_area']} · ${t['capacity']} seats';
 
   bool _hasOrder(Map<String, dynamic> t) => t['current_order_id'] != null;
 
@@ -289,14 +293,30 @@ class _TablesScreenState extends State<TablesScreen> {
             if (!hasOrder) ...[
               TextField(
                 controller: guests,
+                autofocus: true,
                 keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.next,
                 decoration: const InputDecoration(labelText: 'Guests at the table'),
               ),
               const SizedBox(height: ViolaSpace.s12),
             ],
             TextField(
               controller: search,
-              decoration: const InputDecoration(labelText: 'Search the menu', prefixIcon: Icon(Icons.search_outlined)),
+              autofocus: hasOrder,
+              decoration: InputDecoration(
+                labelText: 'Search the menu',
+                prefixIcon: const Icon(Icons.search_outlined),
+                suffixIcon: search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear search',
+                        onPressed: () {
+                          search.clear();
+                          refresh();
+                        },
+                        icon: const Icon(Icons.close_outlined),
+                      ),
+              ),
               onChanged: (_) => refresh(),
             ),
             const SizedBox(height: ViolaSpace.s12),
@@ -376,6 +396,8 @@ class _TablesScreenState extends State<TablesScreen> {
         return null;
       },
     );
+    guests.dispose();
+    search.dispose();
     if (!ok) return null;
     await _load(silent: true);
     return hasOrder ? 'Items sent to the kitchen.' : 'Order started and sent to the kitchen.';
@@ -742,6 +764,7 @@ class _TablesScreenState extends State<TablesScreen> {
         children: [
           TextField(
             controller: name,
+            autofocus: true,
             textInputAction: TextInputAction.next,
             decoration: const InputDecoration(labelText: 'Guest name'),
           ),
@@ -836,6 +859,10 @@ class _TablesScreenState extends State<TablesScreen> {
         return null;
       },
     );
+    name.dispose();
+    phone.dispose();
+    size.dispose();
+    notes.dispose();
     if (!ok || !mounted) return;
     setState(() {
       _section = 'reservations';
@@ -859,6 +886,7 @@ class _TablesScreenState extends State<TablesScreen> {
         children: [
           TextField(
             controller: name,
+            autofocus: true,
             textInputAction: TextInputAction.next,
             decoration: const InputDecoration(labelText: 'Guest name'),
           ),
@@ -891,6 +919,9 @@ class _TablesScreenState extends State<TablesScreen> {
         return null;
       },
     );
+    name.dispose();
+    phone.dispose();
+    size.dispose();
     if (!ok || !mounted) return;
     setState(() {
       _section = 'waitlist';
@@ -913,6 +944,7 @@ class _TablesScreenState extends State<TablesScreen> {
         children: [
           TextField(
             controller: numCtrl,
+            autofocus: true,
             textInputAction: TextInputAction.next,
             decoration: const InputDecoration(labelText: 'Table name or number (e.g. T-9 or Patio 1)'),
           ),
@@ -945,6 +977,9 @@ class _TablesScreenState extends State<TablesScreen> {
         return null;
       },
     );
+    numCtrl.dispose();
+    areaCtrl.dispose();
+    capCtrl.dispose();
     if (!ok || !mounted) return;
     setState(() => _sectionNotice = 'Table added to floor plan.');
     await _load(silent: true);
@@ -963,6 +998,7 @@ class _TablesScreenState extends State<TablesScreen> {
         children: [
           TextField(
             controller: numCtrl,
+            autofocus: true,
             textInputAction: TextInputAction.next,
             decoration: const InputDecoration(labelText: 'Table name or number'),
           ),
@@ -994,6 +1030,9 @@ class _TablesScreenState extends State<TablesScreen> {
         return null;
       },
     );
+    numCtrl.dispose();
+    areaCtrl.dispose();
+    capCtrl.dispose();
     if (!ok) return null;
     await _load(silent: true);
     return 'Table updated.';
@@ -1056,14 +1095,33 @@ class _TablesScreenState extends State<TablesScreen> {
 
     final subtitle = _loading
         ? 'Loading tables'
-        : '${counts[_Seat.free]} free, ${counts[_Seat.occupied]} occupied, ${counts[_Seat.needsBill]} need the bill';
+        : _tables.isEmpty
+            ? 'No tables set up yet'
+            : '${counts[_Seat.free]} free, ${counts[_Seat.occupied]} occupied, ${counts[_Seat.needsBill]} need the bill';
 
     return Padding(
       padding: EdgeInsets.fromLTRB(gutter, gutter, gutter, phone ? ViolaSpace.s8 : gutter),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          PageHeader(title: 'Tables', subtitle: subtitle, primaryAction: primary),
+          PageHeader(
+            title: 'Tables',
+            subtitle: subtitle,
+            actions: [
+              if (_canOperate && _section == 'floor' && _tables.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _newTable,
+                  icon: const Icon(Icons.add_outlined, size: 18),
+                  label: const Text('Add table'),
+                ),
+              IconButton(
+                tooltip: 'Refresh tables',
+                onPressed: _loading ? null : () => _load(),
+                icon: const Icon(Icons.refresh_outlined),
+              ),
+            ],
+            primaryAction: primary,
+          ),
           const SizedBox(height: ViolaSpace.s16),
           Align(
             alignment: Alignment.centerLeft,
@@ -1149,7 +1207,7 @@ class _TablesScreenState extends State<TablesScreen> {
             value: _filter,
             options: [
               SectionOption('all', 'All', count: _tables.length),
-              for (final s in [_Seat.free, _Seat.occupied, _Seat.needsBill, _Seat.reserved])
+              for (final s in [_Seat.free, _Seat.occupied, _Seat.needsBill, _Seat.reserved, if ((counts[_Seat.joined] ?? 0) > 0) _Seat.joined])
                 SectionOption(s.name, _seatLabel(s), count: counts[s]),
             ],
             onChanged: (v) => setState(() => _filter = v),
@@ -1179,7 +1237,7 @@ class _TablesScreenState extends State<TablesScreen> {
                         SliverGrid(
                           gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: phone ? 190 : 220,
-                            mainAxisExtent: 128,
+                            mainAxisExtent: 136,
                             crossAxisSpacing: ViolaSpace.s12,
                             mainAxisSpacing: ViolaSpace.s12,
                           ),
@@ -1210,7 +1268,7 @@ class _TablesScreenState extends State<TablesScreen> {
     } else if (seat == _Seat.reserved && upcoming.isNotEmpty) {
       detail = '${upcoming.first['customer_name']}, ${formatTimePkt(upcoming.first['reserved_for'])}';
     } else {
-      detail = 'Seats ${t['capacity']}';
+      detail = '${t['capacity']} seats';
     }
     final highlight = seat == _Seat.needsBill ? ViolaColors.warning : ViolaColors.border;
 
@@ -1347,7 +1405,7 @@ class _TablesScreenState extends State<TablesScreen> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(width: 80, child: Text(formatTimePkt(r['reserved_for']), style: ViolaType.amount16())),
+              SizedBox(width: 88, child: Text(formatTimePkt(r['reserved_for']), style: ViolaType.amount16())),
               Expanded(child: info),
               const SizedBox(width: ViolaSpace.s8),
               StatusPill.fromStatus(status),
@@ -1592,7 +1650,7 @@ class _TableRecordState extends State<_TableRecord> {
                   Navigator.pop(context);
                 },
           icon: const Icon(Icons.point_of_sale_outlined, size: 20),
-          label: const Text('Order in Sell'),
+          label: const Text('Take order'),
         ),
       if (hasOrder && _order != null)
         ElevatedButton.icon(
@@ -1696,7 +1754,7 @@ class _TableRecordState extends State<_TableRecord> {
                           const SizedBox(width: ViolaSpace.s8),
                           Flexible(
                             child: Text(
-                              '${t['floor_area']}, seats ${t['capacity']}',
+                              '${t['floor_area']}, ${t['capacity']} seats',
                               style: ViolaType.body14.copyWith(color: ViolaColors.muted),
                             ),
                           ),
@@ -1887,7 +1945,8 @@ class _TableRecordState extends State<_TableRecord> {
                             style: ViolaType.body14Semi,
                           ),
                           if (_mods(it).isNotEmpty) Text('+ ${_mods(it)}', style: ViolaType.caption12),
-                          Text('Kitchen: ${prettyCode(it['kitchen_status'])}', style: ViolaType.caption12),
+                          const SizedBox(height: ViolaSpace.s4),
+                          StatusPill.fromStatus((it['kitchen_status'] ?? 'pending').toString()),
                         ],
                       ),
                     ),

@@ -387,41 +387,58 @@ class _RecordInvoiceViewState extends State<_RecordInvoiceView> {
             onChanged: _saving ? null : (v) => _pickIngredient(l, v),
           ),
           const SizedBox(height: ViolaSpace.s12),
-          Wrap(
-            spacing: ViolaSpace.s12,
-            runSpacing: ViolaSpace.s12,
-            children: [
-              SizedBox(
-                width: 128,
-                child: TextField(
-                  controller: l.qty,
-                  enabled: !_saving,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(labelText: 'Quantity'),
-                ),
-              ),
-              SizedBox(
-                width: 112,
-                child: DropdownButtonFormField<String>(
-                  key: ValueKey('unit-$index-${l.ingredientId}-${l.unit}'),
-                  initialValue: units.contains(l.unit) ? l.unit : null,
-                  decoration: const InputDecoration(labelText: 'Unit'),
-                  items: [for (final u in units) DropdownMenuItem(value: u, child: Text(u))],
-                  onChanged: _saving ? null : (v) => setState(() => l.unit = v),
-                ),
-              ),
-              SizedBox(
-                width: 176,
-                child: TextField(
-                  controller: l.price,
-                  enabled: !_saving,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(labelText: 'Price per ${l.unit ?? 'unit'} (PKR)'),
-                ),
-              ),
-            ],
+          LayoutBuilder(
+            builder: (ctx, c) {
+              final narrow = c.maxWidth < 430;
+              final qtyField = TextField(
+                controller: l.qty,
+                enabled: !_saving,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(labelText: 'Quantity'),
+              );
+              final unitField = DropdownButtonFormField<String>(
+                key: ValueKey('unit-$index-${l.ingredientId}-${l.unit}'),
+                initialValue: units.contains(l.unit) ? l.unit : null,
+                decoration: const InputDecoration(labelText: 'Unit'),
+                items: [for (final u in units) DropdownMenuItem(value: u, child: Text(u))],
+                onChanged: _saving || l.ingredientId == null ? null : (v) => setState(() => l.unit = v),
+              );
+              final priceField = TextField(
+                controller: l.price,
+                enabled: !_saving,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                textInputAction: TextInputAction.next,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(labelText: 'Price per ${l.unit ?? 'unit'} (PKR)'),
+              );
+              if (narrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(flex: 3, child: qtyField),
+                        const SizedBox(width: ViolaSpace.s8),
+                        Expanded(flex: 2, child: unitField),
+                      ],
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                    priceField,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  SizedBox(width: 128, child: qtyField),
+                  const SizedBox(width: ViolaSpace.s12),
+                  SizedBox(width: 112, child: unitField),
+                  const SizedBox(width: ViolaSpace.s12),
+                  Expanded(child: priceField),
+                ],
+              );
+            },
           ),
           const SizedBox(height: ViolaSpace.s8),
           Align(

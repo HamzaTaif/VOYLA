@@ -317,6 +317,7 @@ class _MenuScreenState extends State<MenuScreen> {
     final variants = <({TextEditingController name, TextEditingController delta})>[];
     var defaultVariant = 0;
 
+    final selectedModifierIds = <int>{};
     final ok = await showViolaForm(
       context,
       title: 'Add item',
@@ -342,23 +343,37 @@ class _MenuScreenState extends State<MenuScreen> {
             },
           ),
           const SizedBox(height: ViolaSpace.s12),
-          TextField(controller: name, decoration: const InputDecoration(labelText: 'Item name')),
+          TextField(
+            controller: name,
+            autofocus: true,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Item name'),
+          ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(
             controller: sku,
             textCapitalization: TextCapitalization.characters,
-            decoration: const InputDecoration(labelText: 'Short code (SKU)', hintText: 'COF-ESP'),
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              labelText: 'Short code (optional)',
+              hintText: 'Auto-generated if left blank',
+            ),
           ),
           const SizedBox(height: ViolaSpace.s12),
           TextField(
             controller: price,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
             decoration: const InputDecoration(labelText: 'Price (PKR)'),
           ),
           const SizedBox(height: ViolaSpace.s12),
           _stationDropdown(station, (v) => station = v),
           const SizedBox(height: ViolaSpace.s12),
-          TextField(controller: desc, decoration: const InputDecoration(labelText: 'Description (optional)')),
+          TextField(
+            controller: desc,
+            textInputAction: TextInputAction.done,
+            decoration: const InputDecoration(labelText: 'Description (optional)'),
+          ),
           const SizedBox(height: ViolaSpace.s8),
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
@@ -439,11 +454,42 @@ class _MenuScreenState extends State<MenuScreen> {
               label: const Text('Add size or option'),
             ),
           ),
+          if (_modifiers.isNotEmpty) ...[
+            const Divider(),
+            const Text('Extras offered on this item', style: ViolaType.body14Semi),
+            const SizedBox(height: ViolaSpace.s8),
+            Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s8,
+              children: [
+                for (final m in _modifiers)
+                  FilterChip(
+                    label: Text('${m['name']} (${toInt(m['price_paisa']) == 0 ? 'Free' : '+${formatPkr(m['price_paisa'])}'})'),
+                    selected: selectedModifierIds.contains(toInt(m['id'])),
+                    onSelected: (v) {
+                      if (v) {
+                        selectedModifierIds.add(toInt(m['id']));
+                      } else {
+                        selectedModifierIds.remove(toInt(m['id']));
+                      }
+                      refresh();
+                    },
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
       onSubmit: () async {
-        if (name.text.trim().isEmpty) return 'Enter the item name.';
-        if (sku.text.trim().isEmpty) return 'Enter a short code (SKU) for this item.';
+        final itemName = name.text.trim();
+        if (itemName.isEmpty) return 'Enter the item name.';
+        final autoSku = itemName
+            .toUpperCase()
+            .replaceAll(RegExp(r'[^A-Z0-9]+'), '-')
+            .replaceAll(RegExp(r'^-|-$'), '');
+        final skuText = sku.text.trim().isNotEmpty
+            ? sku.text.trim()
+            : 'MENU-${autoSku.isEmpty ? 'ITEM' : autoSku.substring(0, autoSku.length > 8 ? 8 : autoSku.length)}-${DateTime.now().millisecondsSinceEpoch % 1000}';
         final base = _paisaFrom(price.text);
         if (base == null || base <= 0) return 'Enter a price in PKR, for example 450 or 450.50.';
         final vs = <Map<String, dynamic>>[];
@@ -458,19 +504,29 @@ class _MenuScreenState extends State<MenuScreen> {
         }
         await widget.state.api.post('/api/menu/items', {
           'category_id': catId,
-          'sku': sku.text.trim(),
-          'name': name.text.trim(),
+          'sku': skuText,
+          'name': itemName,
           'description': desc.text.trim(),
           'base_price_paisa': base,
           'kitchen_station': station,
           'is_combo': combo,
           'variants': vs,
+          if (selectedModifierIds.isNotEmpty) 'modifier_ids': selectedModifierIds.toList(),
         });
         return null;
       },
     );
+    final savedName = name.text.trim();
+    sku.dispose();
+    name.dispose();
+    price.dispose();
+    desc.dispose();
+    for (final v in variants) {
+      v.name.dispose();
+      v.delta.dispose();
+    }
     if (!ok || !mounted) return;
-    setState(() => _notice = '${name.text.trim()} added to the menu. It is on the till now.');
+    setState(() => _notice = '$savedName added to the menu. It is on the till now.');
     _load(silent: true);
   }
 
@@ -635,12 +691,19 @@ class _MenuScreenState extends State<MenuScreen> {
                       tooltip: 'Delete option',
                       icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
                       onPressed: () async {
-                        try {
-                          await widget.state.api.delete('/api/menu/variants/${variants[i]['id']}');
+                        final confirm = await showViolaForm(
+                          ctx,
+                          title: 'Delete ${variants[i]['name']}?',
+                          confirmLabel: 'Delete',
+                          builder: (_, __, ___) => const Text('This removes this size or option immediately.', style: ViolaType.body14),
+                          onSubmit: () async {
+                            await widget.state.api.delete('/api/menu/variants/${variants[i]['id']}');
+                            return null;
+                          },
+                        );
+                        if (confirm && ctx.mounted) {
                           variants.removeAt(i);
                           refresh();
-                        } catch (e) {
-                          if (ctx.mounted) showToast(ctx, errorText(e), isError: true);
                         }
                       },
                     ),
@@ -860,9 +923,10 @@ class _MenuScreenState extends State<MenuScreen> {
     final name = TextEditingController(text: existing?['name']?.toString() ?? '');
     var type = existing?['discount_type']?.toString() ?? 'percent';
     final rawVal = toInt(existing?['discount_value']);
+    final pct = rawVal / 100;
     final initVal = existing == null
         ? ''
-        : (type == 'percent' ? (rawVal / 100).toString() : _priceField(rawVal));
+        : (type == 'percent' ? (pct == pct.roundToDouble() ? '${pct.round()}' : pct.toString()) : _priceField(rawVal));
     final value = TextEditingController(text: initVal);
     final min = TextEditingController(
       text: toInt(existing?['min_order_paisa']) > 0 ? _priceField(existing!['min_order_paisa']) : '',
@@ -1013,19 +1077,35 @@ class _MenuScreenState extends State<MenuScreen> {
             title: 'Menu & prices',
             subtitle: 'Prices and availability update the till immediately.',
             actions: [
-              if (_canManage && !_loading && _loadError == null)
-                OutlinedButton.icon(
-                  onPressed: _addCategory,
-                  icon: const Icon(Icons.create_new_folder_outlined, size: 20),
-                  label: const Text('Add category'),
-                ),
+              IconButton(
+                tooltip: 'Refresh menu',
+                onPressed: _loading ? null : () => _load(),
+                icon: const Icon(Icons.refresh_outlined),
+              ),
             ],
             primaryAction: _canManage
-                ? ElevatedButton.icon(
-                    onPressed: _loading || _loadError != null ? null : _addItem,
-                    icon: const Icon(Icons.add_outlined, size: 20),
-                    label: const Text('Add item'),
-                  )
+                ? switch (_section) {
+                    'categories' => ElevatedButton.icon(
+                        onPressed: _loading || _loadError != null ? null : _addCategory,
+                        icon: const Icon(Icons.create_new_folder_outlined, size: 20),
+                        label: const Text('Add category'),
+                      ),
+                    'extras' => ElevatedButton.icon(
+                        onPressed: _loading || _loadError != null ? null : () => _openModifierForm(),
+                        icon: const Icon(Icons.add_outlined, size: 20),
+                        label: const Text('Add extra'),
+                      ),
+                    'promos' => ElevatedButton.icon(
+                        onPressed: _loading || _loadError != null ? null : () => _addPromotion(),
+                        icon: const Icon(Icons.add_outlined, size: 20),
+                        label: const Text('Add promotion'),
+                      ),
+                    _ => ElevatedButton.icon(
+                        onPressed: _loading || _loadError != null ? null : _addItem,
+                        icon: const Icon(Icons.add_outlined, size: 20),
+                        label: Text(_section == 'combos' ? 'Add combo' : 'Add item'),
+                      ),
+                  }
                 : null,
           ),
           const SizedBox(height: ViolaSpace.s16),
@@ -1036,18 +1116,20 @@ class _MenuScreenState extends State<MenuScreen> {
           else ...[
             Align(
               alignment: Alignment.centerLeft,
-              child: ViolaSectionSelector<String>(
-                label: 'Show',
-                dropdownOnPhone: true,
-                value: _section,
-                options: [
-                  SectionOption('items', 'Items', count: _items.length),
-                  SectionOption('categories', 'Categories', count: _categories.length),
-                  SectionOption('combos', 'Combos', count: _combos.length),
-                  SectionOption('extras', 'Extras', count: _modifiers.length),
-                  SectionOption('promos', 'Promotions', count: _promotions.length),
-                ],
-                onChanged: (v) => setState(() => _section = v),
+              child: LayoutBuilder(
+                builder: (context, c) => ViolaSectionSelector<String>(
+                  label: 'Show',
+                  dropdownOnPhone: c.maxWidth < 680,
+                  value: _section,
+                  options: [
+                    SectionOption('items', 'Items', count: _items.length),
+                    SectionOption('categories', 'Categories', count: _categories.length),
+                    SectionOption('combos', 'Combos', count: _combos.length),
+                    SectionOption('extras', 'Extras', count: _modifiers.length),
+                    SectionOption('promos', 'Promotions', count: _promotions.length),
+                  ],
+                  onChanged: (v) => setState(() => _section = v),
+                ),
               ),
             ),
             if (_notice != null) ...[
@@ -1243,7 +1325,8 @@ class _MenuScreenState extends State<MenuScreen> {
           )
         else
           StatusPill.fromStatus(soldOut ? 'sold_out' : 'available'),
-        if (_canToggle && !hidden)
+        if (_canToggle && !hidden) ...[
+          const SizedBox(width: ViolaSpace.s8),
           busy
               ? const SizedBox(
                   width: 48,
@@ -1257,6 +1340,7 @@ class _MenuScreenState extends State<MenuScreen> {
                     onChanged: (available) => _toggleSoldOut(it, !available),
                   ),
                 ),
+        ],
       ],
     );
   }
@@ -1410,7 +1494,7 @@ class _MenuScreenState extends State<MenuScreen> {
                       children: [
                         Text(c['name'].toString(), style: ViolaType.body16Bold),
                         Text(
-                          '${_stationName(c['kitchen_station'])} • Order ${toInt(c['sort_order'])} • '
+                          '${_stationName(c['kitchen_station'])} • Position ${toInt(c['sort_order'])} • '
                           '${_items.where((i) => toInt(i['category_id']) == toInt(c['id'])).length} items',
                           style: ViolaType.caption12,
                         ),
@@ -1570,10 +1654,12 @@ class _MenuScreenState extends State<MenuScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
+                        Wrap(
+                          spacing: ViolaSpace.s8,
+                          runSpacing: ViolaSpace.s4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
                             Text(p['code'].toString(), style: ViolaType.body16Bold),
-                            const SizedBox(width: ViolaSpace.s8),
                             if (p['is_active'] == false) StatusPill.fromStatus('inactive'),
                           ],
                         ),

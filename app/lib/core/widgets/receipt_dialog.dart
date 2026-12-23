@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../format/labels.dart';
@@ -262,8 +263,14 @@ class _ReceiptStatusDialogState extends State<ReceiptStatusDialog> {
                   Expanded(child: Text(title, style: ViolaType.title20, maxLines: 2, overflow: TextOverflow.ellipsis)),
                   if (isDemo) ...[
                     const SizedBox(width: ViolaSpace.s8),
-                    const Text('Demo data', style: ViolaType.caption12Semi),
+                    StatusPill.fromStatus('demo data'),
                   ],
+                  const SizedBox(width: ViolaSpace.s4),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_outlined),
+                  ),
                 ],
               ),
             ),
@@ -379,8 +386,20 @@ class _ReceiptStatusDialogState extends State<ReceiptStatusDialog> {
 
     if (_receiptText.isNotEmpty) {
       children.add(const SizedBox(height: ViolaSpace.s16));
-      children.add(const Text('Receipt', style: ViolaType.body14Bold));
-      children.add(const SizedBox(height: ViolaSpace.s8));
+      children.add(Row(
+        children: [
+          const Expanded(child: Text('Receipt', style: ViolaType.body14Bold)),
+          TextButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: _receiptText));
+              if (mounted) showToast(context, 'Receipt text copied.');
+            },
+            icon: const Icon(Icons.copy_outlined, size: 16),
+            label: const Text('Copy text'),
+          ),
+        ],
+      ));
+      children.add(const SizedBox(height: ViolaSpace.s4));
       children.add(Container(
         padding: const EdgeInsets.all(ViolaSpace.s12),
         decoration: BoxDecoration(
@@ -482,15 +501,15 @@ class _ReceiptStatusDialogState extends State<ReceiptStatusDialog> {
         } else if (delivery == 'sent_to_network_printer') {
           pill = 'Sent';
           tone = _Tone.good;
-          detail = 'Sent to the network printer ($width mm). It cannot confirm that paper came out.';
+          detail = 'Sent to the network printer ($width mm).';
         } else if (delivery == 'handed_to_windows_spooler') {
           pill = 'Sent';
           tone = _Tone.good;
-          detail = 'Handed to the Windows print spooler ($width mm). It cannot confirm that paper came out.';
+          detail = 'Sent to the Windows printer ($width mm).';
         } else {
           pill = 'Sent';
           tone = _Tone.good;
-          detail = 'Sent to the printer ($width mm). No hardware confirmation.';
+          detail = 'Sent to the printer ($width mm).';
         }
     }
     final failed = status == 'failed';
@@ -556,7 +575,7 @@ class _ReceiptStatusDialogState extends State<ReceiptStatusDialog> {
     }
     if (invoiceNo.isNotEmpty) lines.add('KPRA invoice $invoiceNo');
     if (inv['kpra_transaction_id'] != null && status == 'submitted') {
-      lines.add('Transaction ${inv['kpra_transaction_id']}');
+      lines.add('KPRA reference ${inv['kpra_transaction_id']}');
     }
     final showRetry = canRetry && status != 'submitted';
     return _StatusRow(

@@ -121,13 +121,20 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
       ],
     );
 
+    final canPost = widget.state.hasPerm(Permissions.purchasesPost) || widget.state.hasPerm(Permissions.recipeManage);
     if (!phone) return stack;
+    if (!canView && !canPost) return stack;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(pageGutter(context), ViolaSpace.s16, pageGutter(context), 0),
-          child: _PhoneSectionSelector(section: section, onSection: widget.onSection),
+          padding: EdgeInsets.fromLTRB(pageGutter(context), ViolaSpace.s12, pageGutter(context), 0),
+          child: _PhoneSectionSelector(
+            section: section,
+            canViewSuppliers: canView,
+            canImport: canPost,
+            onSection: widget.onSection,
+          ),
         ),
         Expanded(child: stack),
       ],
@@ -137,37 +144,45 @@ class _SuppliersScreenState extends State<SuppliersScreen> {
 
 class _PhoneSectionSelector extends StatelessWidget {
   final String section;
+  final bool canViewSuppliers;
+  final bool canImport;
   final ValueChanged<String> onSection;
 
-  const _PhoneSectionSelector({required this.section, required this.onSection});
+  const _PhoneSectionSelector({
+    required this.section,
+    required this.canViewSuppliers,
+    required this.canImport,
+    required this.onSection,
+  });
 
   @override
   Widget build(BuildContext context) {
-    const items = [
-      ('suppliers', 'Suppliers', Icons.storefront_outlined),
-      ('invoices', 'Supplier invoices', Icons.receipt_long_outlined),
-      ('imports', 'Excel imports', Icons.upload_file_outlined),
+    final items = [
+      if (canViewSuppliers) ('suppliers', 'Suppliers', Icons.storefront_outlined),
+      if (canViewSuppliers) ('invoices', 'Supplier invoices', Icons.receipt_long_outlined),
+      if (canImport) ('imports', 'Excel imports', Icons.upload_file_outlined),
     ];
-    return DropdownButtonFormField<String>(
-      key: ValueKey('purchasing-$section'),
-      initialValue: section,
-      isExpanded: true,
-      decoration: const InputDecoration(labelText: 'Purchasing section'),
-      items: [
+    if (items.length <= 1) return const SizedBox.shrink();
+    final current = items.any((i) => i.$1 == section) ? section : items.first.$1;
+    return SegmentedButton<String>(
+      showSelectedIcon: false,
+      style: SegmentedButton.styleFrom(
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s8),
+        textStyle: ViolaType.caption12Semi,
+        selectedBackgroundColor: ViolaColors.primaryTint,
+        selectedForegroundColor: ViolaColors.primary,
+      ),
+      segments: [
         for (final i in items)
-          DropdownMenuItem<String>(
+          ButtonSegment<String>(
             value: i.$1,
-            child: Row(
-              children: [
-                Icon(i.$3, size: 20, color: ViolaColors.muted),
-                const SizedBox(width: ViolaSpace.s8),
-                Expanded(child: Text(i.$2, style: ViolaType.body14Semi, overflow: TextOverflow.ellipsis)),
-              ],
-            ),
+            label: FittedBox(fit: BoxFit.scaleDown, child: Text(i.$2, maxLines: 1)),
           ),
       ],
-      onChanged: (v) {
-        if (v != null && v != section) onSection(v);
+      selected: {current},
+      onSelectionChanged: (s) {
+        if (s.first != section) onSection(s.first);
       },
     );
   }

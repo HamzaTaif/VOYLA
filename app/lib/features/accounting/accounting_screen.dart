@@ -6,6 +6,7 @@ import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../inventory/section_layout.dart';
+import '../tables/screen_controls.dart' show showViolaForm;
 
 /// Screen id used by deep links (`state.openScreen('accounts', section: 'journals')`).
 const String kAccountsScreenId = 'accounts';
@@ -225,7 +226,11 @@ class _AccountingScreenState extends State<AccountingScreen> {
         content: const Text('This reverses its journal entry and removes the expense record.'),
         actions: [
           OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: ViolaColors.danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
         ],
       ),
     );
@@ -235,7 +240,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
       if (mounted) showToast(context, 'Expense deleted and journal reversed.');
       _load(silent: true);
     } catch (err) {
-      if (mounted) showToast(context, err.toString(), isError: true);
+      if (mounted) showToast(context, friendlyError(err), isError: true);
     }
   }
 
@@ -249,104 +254,97 @@ class _AccountingScreenState extends State<AccountingScreen> {
     var creditCode = active.last['code'].toString();
     final amtCtrl = TextEditingController();
     final descCtrl = TextEditingController();
-    String? err;
 
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Manual journal entry'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (err != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(ViolaSpace.s8),
-                      decoration: BoxDecoration(
-                        color: ViolaColors.dangerBg,
-                        borderRadius: BorderRadius.circular(ViolaRadius.sm),
-                        border: Border.all(color: ViolaColors.dangerBorder),
-                      ),
-                      child: Text(err!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger)),
-                    ),
-                    const SizedBox(height: ViolaSpace.s12),
-                  ],
-                  DropdownButtonFormField<String>(
-                    initialValue: debitCode,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Debit account'),
-                    items: [for (final a in active) DropdownMenuItem(value: a['code'].toString(), child: Text('${a['code']} - ${a['name']}'))],
-                    onChanged: (v) => setDlg(() => debitCode = v ?? debitCode),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  DropdownButtonFormField<String>(
-                    initialValue: creditCode,
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Credit account'),
-                    items: [for (final a in active) DropdownMenuItem(value: a['code'].toString(), child: Text('${a['code']} - ${a['name']}'))],
-                    onChanged: (v) => setDlg(() => creditCode = v ?? creditCode),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(
-                    controller: amtCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Amount (PKR)', prefixText: 'PKR '),
-                  ),
-                  const SizedBox(height: ViolaSpace.s12),
-                  TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description')),
-                ],
-              ),
+    final ok = await showViolaForm(
+      context,
+      title: 'Manual journal entry',
+      subtitle: 'Posts a balanced debit and credit entry directly to the general ledger.',
+      confirmLabel: 'Post entry',
+      fullScreenOnPhone: true,
+      builder: (ctx, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButtonFormField<String>(
+            initialValue: debitCode,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Debit account',
+              helperText: 'Account receiving value (increases expenses or cash/bank)',
             ),
+            items: [
+              for (final a in active)
+                DropdownMenuItem(
+                  value: a['code'].toString(),
+                  child: Text('${a['code']} - ${a['name']}', overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) {
+              debitCode = v ?? debitCode;
+              refresh();
+            },
           ),
-          actions: [
-            OutlinedButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            ElevatedButton(
-              onPressed: () async {
-                if (debitCode == creditCode) {
-                  setDlg(() => err = 'Debit and credit accounts must be different.');
-                  return;
-                }
-                int paisa;
-                try {
-                  paisa = Money.parse(amtCtrl.text.trim().isEmpty ? '0' : amtCtrl.text.trim()).paisa;
-                } catch (_) {
-                  setDlg(() => err = 'Enter a valid amount in PKR.');
-                  return;
-                }
-                if (paisa <= 0) {
-                  setDlg(() => err = 'Enter an amount greater than 0.');
-                  return;
-                }
-                try {
-                  await widget.state.api.post('/api/accounting/journals', {
-                    'branch_id': widget.state.activeBranchId,
-                    'description': descCtrl.text.trim().isEmpty ? 'Manual journal entry' : descCtrl.text.trim(),
-                    'lines': [
-                      {'account_code': debitCode, 'debit_paisa': paisa, 'credit_paisa': 0},
-                      {'account_code': creditCode, 'debit_paisa': 0, 'credit_paisa': paisa},
-                    ],
-                  });
-                  if (ctx.mounted) Navigator.pop(ctx, true);
-                } catch (e) {
-                  setDlg(() => err = e.toString());
-                }
-              },
-              child: const Text('Post entry'),
+          const SizedBox(height: ViolaSpace.s12),
+          DropdownButtonFormField<String>(
+            initialValue: creditCode,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Credit account',
+              helperText: 'Source account (decreases cash/bank or increases liabilities)',
             ),
-          ],
-        ),
+            items: [
+              for (final a in active)
+                DropdownMenuItem(
+                  value: a['code'].toString(),
+                  child: Text('${a['code']} - ${a['name']}', overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (v) {
+              creditCode = v ?? creditCode;
+              refresh();
+            },
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: amtCtrl,
+            autofocus: true,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(labelText: 'Amount (PKR)', prefixText: 'PKR '),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: descCtrl,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Description (optional)', hintText: 'e.g. Owner cash deposit'),
+          ),
+        ],
       ),
+      onSubmit: () async {
+        if (debitCode == creditCode) return 'Debit and credit accounts must be different.';
+        int paisa;
+        try {
+          paisa = Money.parse(amtCtrl.text.trim().isEmpty ? '0' : amtCtrl.text.trim()).paisa;
+        } catch (_) {
+          return 'Enter a valid amount in PKR.';
+        }
+        if (paisa <= 0) return 'Enter an amount greater than 0.';
+        await widget.state.api.post('/api/accounting/journals', {
+          'branch_id': widget.state.activeBranchId,
+          'description': descCtrl.text.trim().isEmpty ? 'Manual journal entry' : descCtrl.text.trim(),
+          'lines': [
+            {'account_code': debitCode, 'debit_paisa': paisa, 'credit_paisa': 0},
+            {'account_code': creditCode, 'debit_paisa': 0, 'credit_paisa': paisa},
+          ],
+        });
+        return null;
+      },
     );
     amtCtrl.dispose();
     descCtrl.dispose();
-    if (ok == true) {
-      if (mounted) {
-        setState(() => _section = 'journals');
-        showToast(context, 'Journal entry posted.');
-      }
+    if (ok && mounted) {
+      setState(() => _section = 'journals');
+      showToast(context, 'Journal entry posted.');
       _load(silent: true);
     }
   }
@@ -506,35 +504,41 @@ class _AccountingScreenState extends State<AccountingScreen> {
           ),
         );
 
+    final phone = isPhoneWidth(context);
+    final periodDropdown = DropdownButtonFormField<String>(
+      initialValue: _period,
+      isExpanded: true,
+      decoration: const InputDecoration(labelText: 'Period'),
+      items: const [
+        DropdownMenuItem(value: 'month', child: Text('This month')),
+        DropdownMenuItem(value: '30d', child: Text('Last 30 days')),
+        DropdownMenuItem(value: 'all', child: Text('All time')),
+      ],
+      onChanged: (v) {
+        if (v == null || v == _period) return;
+        setState(() => _period = v);
+        _loadPnlOnly();
+      },
+    );
     return ListView(
       key: const PageStorageKey('acc-pnl'),
       padding: _pad(gutter),
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            SizedBox(
-              width: 220,
-              child: DropdownButtonFormField<String>(
-                initialValue: _period,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Period'),
-                items: const [
-                  DropdownMenuItem(value: 'month', child: Text('This month')),
-                  DropdownMenuItem(value: '30d', child: Text('Last 30 days')),
-                  DropdownMenuItem(value: 'all', child: Text('All time')),
-                ],
-                onChanged: (v) {
-                  if (v == null || v == _period) return;
-                  setState(() => _period = v);
-                  _loadPnlOnly();
-                },
-              ),
-            ),
-            const SizedBox(width: ViolaSpace.s12),
-            Expanded(child: Text(range, style: ViolaType.caption12)),
+        if (phone) ...[
+          periodDropdown,
+          if (range.isNotEmpty) ...[
+            const SizedBox(height: ViolaSpace.s8),
+            Text(range, style: ViolaType.caption12),
           ],
-        ),
+        ] else
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              SizedBox(width: 220, child: periodDropdown),
+              const SizedBox(width: ViolaSpace.s12),
+              Expanded(child: Text(range, style: ViolaType.caption12)),
+            ],
+          ),
         const SizedBox(height: ViolaSpace.s12),
         ViolaPanel(
           title: 'Summary',
@@ -670,6 +674,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
 
   Widget _expensePhone(Map<String, dynamic> e) {
     final payee = (e['payee'] ?? '').toString();
+    final canDelete = widget.state.hasPerm(Permissions.accountingReverse);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -681,9 +686,26 @@ class _AccountingScreenState extends State<AccountingScreen> {
           ],
         ),
         if (payee.isNotEmpty) Text(e['description'].toString(), style: ViolaType.body14),
-        Text(
-          '${formatDay(e['expense_date'])}. ${e['expense_account_name']}, paid from ${e['payment_account_name']}',
-          style: ViolaType.caption12,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                [
+                  formatDay(e['expense_date']),
+                  if ((e['voucher_number'] ?? '').toString().isNotEmpty) e['voucher_number'].toString(),
+                  e['expense_account_name'].toString(),
+                  'paid from ${e['payment_account_name']}',
+                ].join(' • '),
+                style: ViolaType.caption12,
+              ),
+            ),
+            if (canDelete)
+              IconButton(
+                tooltip: 'Delete expense',
+                onPressed: () => _deleteExpense(e),
+                icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+              ),
+          ],
         ),
       ],
     );
@@ -864,6 +886,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
               const Icon(Icons.account_balance_outlined, color: ViolaColors.primary, size: 20),
               const SizedBox(width: ViolaSpace.s12),
               const Expanded(child: Text('Cash and bank balance', style: ViolaType.body14Semi)),
+              const SizedBox(width: ViolaSpace.s12),
               Text(formatPkr(_cashbook?['closing_balance_paisa']), style: ViolaType.amount24()),
             ],
           ),
@@ -1081,55 +1104,109 @@ class _AccountingScreenState extends State<AccountingScreen> {
           ),
         ),
         const SizedBox(height: ViolaSpace.s12),
+        const Text(
+          'Checks that total debits and credits balance across every account.',
+          style: ViolaType.caption12,
+        ),
+        const SizedBox(height: ViolaSpace.s12),
         if (rows.isEmpty)
           _empty(Icons.balance_outlined, 'No balances yet', 'Balances appear after the first entry is posted.')
         else
           _tableCard(
-            header: ViolaTableHeader(
-              children: [
-                Expanded(flex: 4, child: _hdr('Account')),
-                Expanded(flex: 2, child: _hdr('Debit', right: true)),
-                Expanded(flex: 2, child: _hdr('Credit', right: true)),
-              ],
-            ),
+            header: phone
+                ? null
+                : ViolaTableHeader(
+                    children: [
+                      Expanded(flex: 4, child: _hdr('Account')),
+                      Expanded(flex: 2, child: _hdr('Debit', right: true)),
+                      Expanded(flex: 2, child: _hdr('Credit', right: true)),
+                    ],
+                  ),
             rows: [
               for (var i = 0; i < rows.length; i++)
                 _row(
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: phone ? 5 : 4,
-                        child: Text('${rows[i]['code']}  ${rows[i]['name']}', style: ViolaType.body14Semi),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          toInt(rows[i]['balance_debit_paisa']) > 0 ? formatPkr(rows[i]['balance_debit_paisa']) : '',
-                          textAlign: TextAlign.right,
-                          style: ViolaType.amount14(bold: false),
+                  phone
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${rows[i]['code']}  ${rows[i]['name']}', style: ViolaType.body14Semi),
+                            const SizedBox(height: ViolaSpace.s4),
+                            Row(
+                              children: [
+                                if (toInt(rows[i]['balance_debit_paisa']) > 0)
+                                  Expanded(
+                                    child: Text(
+                                      'Debit ${formatPkr(rows[i]['balance_debit_paisa'])}',
+                                      style: ViolaType.amount14(bold: false),
+                                    ),
+                                  ),
+                                if (toInt(rows[i]['balance_credit_paisa']) > 0)
+                                  Expanded(
+                                    child: Text(
+                                      'Credit ${formatPkr(rows[i]['balance_credit_paisa'])}',
+                                      textAlign: toInt(rows[i]['balance_debit_paisa']) > 0 ? TextAlign.right : TextAlign.left,
+                                      style: ViolaType.amount14(bold: false),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 4,
+                              child: Text('${rows[i]['code']}  ${rows[i]['name']}', style: ViolaType.body14Semi),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                toInt(rows[i]['balance_debit_paisa']) > 0 ? formatPkr(rows[i]['balance_debit_paisa']) : '',
+                                textAlign: TextAlign.right,
+                                style: ViolaType.amount14(bold: false),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                toInt(rows[i]['balance_credit_paisa']) > 0 ? formatPkr(rows[i]['balance_credit_paisa']) : '',
+                                textAlign: TextAlign.right,
+                                style: ViolaType.amount14(bold: false),
+                              ),
+                            ),
+                          ],
                         ),
-                      ),
-                      Expanded(
-                        flex: 2,
-                        child: Text(
-                          toInt(rows[i]['balance_credit_paisa']) > 0 ? formatPkr(rows[i]['balance_credit_paisa']) : '',
-                          textAlign: TextAlign.right,
-                          style: ViolaType.amount14(bold: false),
-                        ),
-                      ),
-                    ],
-                  ),
                   last: false,
                 ),
               _row(
-                Row(
-                  children: [
-                    Expanded(flex: phone ? 5 : 4, child: const Text('Total', style: ViolaType.body14Bold)),
-                    Expanded(flex: 2, child: Text(formatPkr(tb['total_debit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
-                    Expanded(flex: 2, child: Text(formatPkr(tb['total_credit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
-                  ],
-                ),
+                phone
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('Total', style: ViolaType.body14Bold),
+                          const SizedBox(height: ViolaSpace.s4),
+                          Row(
+                            children: [
+                              Expanded(child: Text('Debit ${formatPkr(tb['total_debit_paisa'])}', style: ViolaType.amount14())),
+                              Expanded(
+                                child: Text(
+                                  'Credit ${formatPkr(tb['total_credit_paisa'])}',
+                                  textAlign: TextAlign.right,
+                                  style: ViolaType.amount14(),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      )
+                    : Row(
+                        children: [
+                          const Expanded(flex: 4, child: Text('Total', style: ViolaType.body14Bold)),
+                          Expanded(flex: 2, child: Text(formatPkr(tb['total_debit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
+                          Expanded(flex: 2, child: Text(formatPkr(tb['total_credit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
+                        ],
+                      ),
                 last: true,
               ),
             ],
@@ -1420,7 +1497,7 @@ class _ReverseDialogState extends State<_ReverseDialog> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = 'Could not post the reversal. $e';
+          _error = 'Could not post the reversal. ${friendlyError(e)}';
         });
       }
     }
@@ -1432,28 +1509,30 @@ class _ReverseDialogState extends State<_ReverseDialog> {
       title: Text('Reverse ${widget.entry['voucher_number']}'),
       content: SizedBox(
         width: 400,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text(
-              'This posts a mirror entry that cancels the original. The original stays in the ledger for the audit trail.',
-              style: ViolaType.body14,
-            ),
-            const SizedBox(height: ViolaSpace.s12),
-            TextField(
-              controller: _reason,
-              autofocus: true,
-              enabled: !_saving,
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _save(),
-              decoration: const InputDecoration(labelText: 'Reason for reversal'),
-            ),
-            if (_error != null) ...[
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'This posts a mirror entry that cancels the original. The original stays in the ledger for the audit trail.',
+                style: ViolaType.body14,
+              ),
               const SizedBox(height: ViolaSpace.s12),
-              Text(_error!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger)),
+              TextField(
+                controller: _reason,
+                autofocus: true,
+                enabled: !_saving,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _save(),
+                decoration: const InputDecoration(labelText: 'Reason for reversal'),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: ViolaSpace.s12),
+                Text(_error!, style: ViolaType.body14Semi.copyWith(color: ViolaColors.danger)),
+              ],
             ],
-          ],
+          ),
         ),
       ),
       actions: [

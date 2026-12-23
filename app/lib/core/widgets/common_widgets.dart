@@ -1,6 +1,30 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../theme/viola_theme.dart';
+
+/// Plain-language error message for any API, network, or validation exception.
+String friendlyError(Object e) {
+  if (e is TimeoutException) {
+    return 'The server took too long to answer. Please try again in a moment.';
+  }
+  var s = e.toString().trim();
+  if (s.startsWith('Exception:')) {
+    s = s.substring('Exception:'.length).trim();
+  }
+  if (s.startsWith('ClientException') ||
+      s.contains('SocketException') ||
+      s.contains('XMLHttpRequest') ||
+      s.contains('Failed to fetch') ||
+      s.contains('Connection refused') ||
+      s.contains('HandshakeException')) {
+    return 'Cannot reach the server. Check your internet connection or server address and try again.';
+  }
+  if (s.startsWith('FormatException')) {
+    return 'Received an unexpected reply from the server. Please try again.';
+  }
+  return s.isEmpty ? 'Something went wrong. Please try again.' : s;
+}
 
 String formatPkr(dynamic paisa, {bool showDecimals = false}) {
   final p = paisa is int ? paisa : int.tryParse(paisa?.toString() ?? '0') ?? 0;
@@ -23,13 +47,30 @@ double toDouble(dynamic v, [double fallback = 0]) {
 
 void showToast(BuildContext context, String message, {bool isError = false}) {
   if (!context.mounted) return;
+  final clean = isError && (message.startsWith('Exception:') || message.contains('SocketException') || message.startsWith('ClientException'))
+      ? friendlyError(message)
+      : message;
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
-        content: Text(message, style: ViolaType.body14Semi.copyWith(color: Colors.white)),
+        content: Row(
+          children: [
+            Icon(
+              isError ? Icons.error_outline : Icons.check_circle_outline,
+              color: Colors.white,
+              size: 18,
+            ),
+            const SizedBox(width: ViolaSpace.s8),
+            Expanded(
+              child: Text(clean, style: ViolaType.body14Semi.copyWith(color: Colors.white)),
+            ),
+          ],
+        ),
+        showCloseIcon: true,
+        closeIconColor: Colors.white70,
         backgroundColor: isError ? ViolaColors.danger : ViolaColors.ink,
-        duration: Duration(seconds: isError ? 4 : 3),
+        duration: Duration(seconds: isError ? 5 : 3),
       ),
     );
 }
@@ -169,7 +210,10 @@ class ViolaPanel extends StatelessWidget {
               child: Row(
                 children: [
                   Expanded(child: Text(title!, style: ViolaType.body16Bold)),
-                  if (trailing != null) trailing!,
+                  if (trailing != null) ...[
+                    const SizedBox(width: ViolaSpace.s8),
+                    Flexible(child: trailing!),
+                  ],
                 ],
               ),
             ),

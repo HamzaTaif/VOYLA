@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/format/labels.dart';
@@ -27,7 +28,13 @@ class SupplierLink {
 /// Suppliers, invoices and cash/bank accounts shared by the three Purchasing sections.
 class SupplierStore extends ChangeNotifier {
   final ViolaAppState state;
-  SupplierStore(this.state);
+  int _lastTick = 0;
+  Timer? _tickDebounce;
+
+  SupplierStore(this.state) {
+    _lastTick = state.realtimeTick;
+    state.addListener(_onAppState);
+  }
 
   List<Map<String, dynamic>> suppliers = [];
   List<Map<String, dynamic>> invoices = [];
@@ -49,8 +56,26 @@ class SupplierStore extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _tickDebounce?.cancel();
+    state.removeListener(_onAppState);
     link.dispose();
     super.dispose();
+  }
+
+  void _onAppState() {
+    if (_disposed) return;
+    if (state.realtimeTick != _lastTick) {
+      _lastTick = state.realtimeTick;
+      final ev = state.lastRealtimeEvent;
+      if (ev == null || ev == 'suppliers.updated' || ev == 'inventory.updated' || ev == 'accounting.updated') {
+        _tickDebounce?.cancel();
+        _tickDebounce = Timer(const Duration(seconds: 1), () {
+          if (!_disposed && loaded && !loading && !refreshing) {
+            load();
+          }
+        });
+      }
+    }
   }
 
   void _notify() {
@@ -453,12 +478,14 @@ class DateField extends StatelessWidget {
                   )
                 : const Icon(Icons.calendar_today_outlined, size: 18),
           ),
-          child: SizedBox(
-            height: ViolaSpace.s24,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: ViolaSpace.s24),
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
                 has ? formatDay(value) : emptyText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: has ? ViolaType.body14 : ViolaType.body14.copyWith(color: ViolaColors.subtle),
               ),
             ),
@@ -571,8 +598,8 @@ class SupplierDialogFrame extends StatelessWidget {
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      for (var i = 0; i < actions.length; i++) ...[
-                        if (i > 0) const SizedBox(height: ViolaSpace.s8),
+                      for (var i = actions.length - 1; i >= 0; i--) ...[
+                        if (i < actions.length - 1) const SizedBox(height: ViolaSpace.s8),
                         actions[i],
                       ],
                     ],
