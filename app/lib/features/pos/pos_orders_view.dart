@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/format/labels.dart';
+import '../../core/security/security_capture.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -214,6 +215,317 @@ class _PosOrdersViewState extends State<PosOrdersView> {
     );
   }
 
+  Future<void> _printKot(Map<String, dynamic> o) async {
+    try {
+      final res = await widget.state.api.post('/api/orders/${o['id']}/kot', {});
+      if (mounted) {
+        showToast(context, 'KOT ${res['kot_number'] ?? ''} printed to kitchen!');
+      }
+      await widget.onRefresh();
+    } catch (e) {
+      if (mounted) showToast(context, friendlyError(e), isError: true);
+    }
+  }
+
+  Future<void> _openModifyItems(Map<String, dynamic> o) async {
+    try {
+      final detailRes = await widget.state.api.get('/api/orders/${o['id']}');
+      final full = (detailRes['order'] as Map<String, dynamic>?) ?? o;
+      if (!mounted) return;
+
+      // Enforce High-Value Table/Bill Security PIN if bill >= threshold (e.g. PKR 12,000) and not Owner
+      final isHighValue = full['is_high_value'] == true;
+      final isOwner = widget.state.currentUser?['role'] == 'owner';
+      if (isHighValue && !isOwner) {
+        final ok = await SecurityCaptureService.instance.requestHighValuePin(
+          context: context,
+          state: widget.state,
+          reasonLabel: 'This bill exceeds the protected threshold (${formatPkr(full['high_value_threshold_paisa'])}). Enter security PIN to inspect or edit items.',
+          entityType: 'order',
+          entityId: full['id'].toString(),
+          orderId: toInt(full['id']),
+          amountPaisa: toInt(full['total_paisa']),
+        );
+        if (!ok || !mounted) return;
+      }
+
+      final menuRes = await widget.state.api.get('/api/menu/items');
+      if (!mounted) return;
+      final menuItems = (menuRes['items'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      final items = (full['items'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text('Items & Violations — ${full['order_number']}'),
+          content: SizedBox(
+            width: 560,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Rule: Before KOT print, Cashier can reduce/remove freely. After KOT print, Manager PIN + Made/Unmade + Comment is mandatory (and you can replace with another dish in the same order).',
+                    style: ViolaType.caption12,
+                  ),
+                  const SizedBox(height: ViolaSpace.s12),
+                  for (final it in items)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: ViolaSpace.s8),
+                      padding: const EdgeInsets.all(ViolaSpace.s12),
+                      decoration: BoxDecoration(
+                        color: (it['item_status'] ?? 'active') == 'active'
+                            ? ViolaColors.surface
+                            : ViolaColors.dangerBg,
+                        borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                        border: Border.all(color: ViolaColors.border),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    Text('${it['quantity']}x ${it['item_name']}', style: ViolaType.body14Bold),
+                                    if (it['kot_printed'] == true)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: ViolaColors.warningBg,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text('KOT Printed', style: ViolaType.caption12Semi.copyWith(color: ViolaColors.warning)),
+                                      )
+                                    else
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: ViolaColors.successBg,
+                                          borderRadius: BorderRadius.circular(8),
+                                        ),
+                                        child: Text('Non-KOT (Editable)', style: ViolaType.caption12Semi.copyWith(color: ViolaColors.success)),
+                                      ),
+                                    if ((it['item_status'] ?? 'active') != 'active')
+                                      StatusPill.fromStatus(it['item_status'].toString()),
+                                  ],
+                                ),
+                                if ((it['violation_reason'] ?? '').toString().isNotEmpty)
+                                  Text(
+                                    'Violation (${it['violation_type']}): ${it['violation_reason']}',
+                                    style: ViolaType.caption12.copyWith(color: ViolaColors.danger),
+                                  ),
+                              ],
+                            ),
+                          ),
+                          if ((it['item_status'] ?? 'active') == 'active')
+                            OutlinedButton.icon(
+                              onPressed: () async {
+                                Navigator.pop(dCtx);
+                                await _showItemViolateReplaceDialog(full, it, menuItems);
+                              },
+                              icon: Icon(
+                                it['kot_printed'] == true ? Icons.swap_horiz : Icons.remove_circle_outline,
+                                size: 16,
+                              ),
+                              label: Text(it['kot_printed'] == true ? 'Violate / Replace' : 'Reduce / Remove'),
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Close')),
+          ],
+        ),
+      );
+    } catch (e) {
+      if (mounted) showToast(context, friendlyError(e), isError: true);
+    }
+  }
+
+  Future<void> _showItemViolateReplaceDialog(
+    Map<String, dynamic> order,
+    Map<String, dynamic> item,
+    List<Map<String, dynamic>> menuItems,
+  ) async {
+    final kotPrinted = item['kot_printed'] == true;
+    final oldQty = toInt(item['quantity'], 1);
+    var newQty = 0;
+    var madeStatus = 'made';
+    int? replacementMenuItemId;
+    final commentCtrl = TextEditingController();
+    final pinCtrl = TextEditingController();
+    final mgrCtrl = TextEditingController();
+    var busy = false;
+    String? err;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setModal) => AlertDialog(
+          title: Text(kotPrinted ? 'Post-KOT Violation & Replacement' : 'Adjust Non-KOT Item'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('${oldQty}x ${item['item_name']}', style: ViolaType.body16Bold),
+                  const SizedBox(height: ViolaSpace.s8),
+                  Row(
+                    children: [
+                      const Text('New Quantity (0 = remove): '),
+                      IconButton(
+                        onPressed: newQty > 0 ? () => setModal(() => newQty--) : null,
+                        icon: const Icon(Icons.remove_circle_outline),
+                      ),
+                      Text('$newQty', style: ViolaType.amount16()),
+                      IconButton(
+                        onPressed: newQty < oldQty - 1 ? () => setModal(() => newQty++) : null,
+                        icon: const Icon(Icons.add_circle_outline),
+                      ),
+                    ],
+                  ),
+                  if (kotPrinted) ...[
+                    const SizedBox(height: ViolaSpace.s8),
+                    const Text('Kitchen Preparation Status (Required)', style: ViolaType.body14Bold),
+                    const SizedBox(height: ViolaSpace.s4),
+                    Wrap(
+                      spacing: ViolaSpace.s8,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('MADE (Log ingredients to Wastage)'),
+                          selected: madeStatus == 'made',
+                          onSelected: (_) => setModal(() => madeStatus = 'made'),
+                        ),
+                        ChoiceChip(
+                          label: const Text('UNMADE (Not cooked yet)'),
+                          selected: madeStatus == 'unmade',
+                          onSelected: (_) => setModal(() => madeStatus = 'unmade'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                    DropdownButtonFormField<int?>(
+                      initialValue: replacementMenuItemId,
+                      decoration: const InputDecoration(
+                        labelText: 'Replace with another item in SAME order (optional, e.g. Steak)',
+                      ),
+                      items: [
+                        const DropdownMenuItem<int?>(value: null, child: Text('No replacement (just cancel)')),
+                        for (final m in menuItems)
+                          DropdownMenuItem<int?>(
+                            value: toInt(m['id']),
+                            child: Text('${m['name']} — ${formatPkr(m['base_price_paisa'])}'),
+                          ),
+                      ],
+                      onChanged: (v) => setModal(() => replacementMenuItemId = v),
+                    ),
+                  ],
+                  const SizedBox(height: ViolaSpace.s12),
+                  TextField(
+                    controller: commentCtrl,
+                    decoration: InputDecoration(
+                      labelText: kotPrinted ? 'Violation Comment (Required)' : 'Comment (Optional)',
+                      hintText: 'e.g. Customer changed from Pizza to Steak',
+                    ),
+                  ),
+                  if (kotPrinted && !widget.state.hasPerm(Permissions.managerApprove)) ...[
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(
+                      controller: mgrCtrl,
+                      decoration: const InputDecoration(labelText: 'Manager Username (optional)'),
+                    ),
+                    const SizedBox(height: ViolaSpace.s8),
+                    TextField(
+                      controller: pinCtrl,
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Manager Approval PIN (Required)'),
+                    ),
+                  ],
+                  if (err != null) ...[
+                    const SizedBox(height: ViolaSpace.s8),
+                    InlineError(err!),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: busy ? null : () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (kotPrinted && commentCtrl.text.trim().isEmpty) {
+                        setModal(() => err = 'Comment is mandatory for post-KOT violations.');
+                        return;
+                      }
+                      setModal(() {
+                        busy = true;
+                        err = null;
+                      });
+                      try {
+                        await widget.state.api.post(
+                          '/api/orders/${order['id']}/items/${item['id']}/modify',
+                          {
+                            'new_quantity': newQty,
+                            'made_status': madeStatus,
+                            'comment': commentCtrl.text.trim(),
+                            if (replacementMenuItemId != null)
+                              'replacement_item': {
+                                'menu_item_id': replacementMenuItemId,
+                                'quantity': 1,
+                              },
+                            if (mgrCtrl.text.trim().isNotEmpty) 'manager_username': mgrCtrl.text.trim(),
+                            if (pinCtrl.text.trim().isNotEmpty) 'manager_pin': pinCtrl.text.trim(),
+                          },
+                        );
+                        if (dCtx.mounted) Navigator.pop(dCtx, true);
+                      } catch (e) {
+                        // Auto-capture suspicious screenshot if post-KOT violation failed auth/PIN!
+                        if (kotPrinted) {
+                          await SecurityCaptureService.instance.captureAndReport(
+                            state: widget.state,
+                            incidentType: 'post_kot_violation',
+                            severity: 'high',
+                            title: 'Post-KOT Violation Blocked / Failed',
+                            description: 'Attempted violation on ${order['order_number']} (${item['item_name']}): $e',
+                            entityType: 'order',
+                            entityId: order['id'].toString(),
+                            amountPaisa: toInt(item['line_total_paisa']),
+                          );
+                        }
+                        setModal(() {
+                          busy = false;
+                          err = friendlyError(e);
+                        });
+                      }
+                    },
+              child: Text(busy ? 'Saving...' : (kotPrinted ? 'Confirm Violation' : 'Apply')),
+            ),
+          ],
+        ),
+      ),
+    );
+    commentCtrl.dispose();
+    pinCtrl.dispose();
+    mgrCtrl.dispose();
+    if (saved == true) {
+      if (mounted) showToast(context, 'Order updated & wastage logged.');
+      await widget.onRefresh();
+    }
+  }
+
   Widget _orderCard(Map<String, dynamic> o) {
     final st = (o['status'] ?? '').toString();
     final canVoid = widget.state.hasPerm(Permissions.posVoidOrder);
@@ -221,10 +533,13 @@ class _PosOrdersViewState extends State<PosOrdersView> {
     final isPaid = st == 'completed' || st == 'partially_refunded';
     final isOpen = st == 'open' || st == 'held';
     final created = formatDateTimePkt(o['created_at']);
+    final totalPaisa = toInt(o['total_paisa']);
     final meta = <String>[
       kOrderTypeLabels[o['order_type']] ?? prettyCode(o['order_type']),
       if (o['order_source'] != null && o['order_source'] != 'counter') prettyCode(o['order_source']),
       if (o['table_number'] != null) 'Table ${o['table_number']}',
+      if ((o['server_no'] ?? '').toString().isNotEmpty) 'Server ${o['server_no']}',
+      if (toInt(o['guest_count'], 1) > 1) '${o['guest_count']} pax',
       if ((o['customer_name'] ?? '').toString().isNotEmpty) o['customer_name'].toString(),
       if (created.isNotEmpty) created,
     ];
@@ -236,7 +551,9 @@ class _PosOrdersViewState extends State<PosOrdersView> {
         decoration: BoxDecoration(
           color: ViolaColors.surface,
           borderRadius: BorderRadius.circular(ViolaRadius.md),
-          border: Border.all(color: ViolaColors.border),
+          border: Border.all(
+            color: totalPaisa >= 1200000 ? ViolaColors.warningBorder : ViolaColors.border,
+          ),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -252,6 +569,15 @@ class _PosOrdersViewState extends State<PosOrdersView> {
                     children: [
                       Text(o['order_number'].toString(), style: ViolaType.body16Bold),
                       _statusLabel(st),
+                      if (totalPaisa >= 1200000)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: ViolaColors.warningBg,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text('High-Value PIN', style: ViolaType.caption12Semi.copyWith(color: ViolaColors.warning)),
+                        ),
                       if (o['kpra_status'] != null)
                         o['kpra_status'].toString() == 'failed'
                             ? StatusPill.fromStatus('kpra failed')
@@ -266,6 +592,10 @@ class _PosOrdersViewState extends State<PosOrdersView> {
             ),
             const SizedBox(height: ViolaSpace.s4),
             Text(meta.join(' • '), style: ViolaType.caption12),
+            if ((o['punch_comment'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Text('Comment: ${o['punch_comment']}', style: ViolaType.caption12Semi.copyWith(color: ViolaColors.primary)),
+            ],
             const SizedBox(height: ViolaSpace.s8),
             Wrap(
               spacing: ViolaSpace.s8,
@@ -276,6 +606,18 @@ class _PosOrdersViewState extends State<PosOrdersView> {
                     onPressed: () => widget.onPay(o),
                     icon: const Icon(Icons.payments_outlined, size: 18),
                     label: const Text('Take payment'),
+                  ),
+                if (isOpen)
+                  OutlinedButton.icon(
+                    onPressed: () => _printKot(o),
+                    icon: const Icon(Icons.print_outlined, size: 18),
+                    label: const Text('Print KOT'),
+                  ),
+                if (isOpen)
+                  OutlinedButton.icon(
+                    onPressed: () => _openModifyItems(o),
+                    icon: const Icon(Icons.swap_horiz_outlined, size: 18),
+                    label: const Text('Items / Violate'),
                   ),
                 if (st == 'held')
                   OutlinedButton.icon(
@@ -528,6 +870,13 @@ class _PosShiftViewState extends State<PosShiftView> {
                             ? ViolaColors.warning
                             : ViolaColors.muted,
                       ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Cash ${formatPkr(s['cash_sales_paisa'])} • CC ${formatPkr(s['card_sales_paisa'])} • SadaPay ${formatPkr(s['sadapay_sales_paisa'])}'
+                      '${toInt(s['safe_transfers_paisa']) > 0 ? ' • Safe Drop ${formatPkr(s['safe_transfers_paisa'])}' : ''}'
+                      '${toInt(s['pending_petty_cash_paisa']) > 0 ? ' • Open Petty ${formatPkr(s['pending_petty_cash_paisa'])}' : ''}',
+                      style: ViolaType.caption12.copyWith(color: ViolaColors.primary),
                     ),
                   ],
                 ),

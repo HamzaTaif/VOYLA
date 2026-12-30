@@ -27,8 +27,10 @@ class AccountingService {
 
   /// Standard Chart of Accounts codes seeded for every business.
   static const accCashInHand = '1010';
+  static const accSafeVault = '1015';
   static const accBankMain = '1020';
   static const accDigitalWallets = '1030';
+  static const accSadaPay = '1035';
   static const accCardSettlement = '1040';
   static const accInventory = '1200';
   static const accAccountsPayable = '2010';
@@ -53,13 +55,12 @@ class AccountingService {
 
   Future<String> _nextVoucherNumber(String prefix, Session? session) async {
     final row = await db.queryOne(
-      'SELECT COUNT(*) + 1 AS seq FROM journal_entries WHERE voucher_number LIKE @pat',
-      params: {'pat': '$prefix-%'},
+      "SELECT nextval('journal_voucher_seq') AS seq",
       session: session,
     );
     final seq = asInt(row?['seq'], 1);
     final datePart = PktTime.formatDate(DateTime.now()).replaceAll('-', '');
-    return '$prefix-$datePart-${seq.toString().padLeft(4, '0')}';
+    return '$prefix-$datePart-${seq.toString().padLeft(5, '0')}';
   }
 
   /// Posts a balanced double-entry journal entry. Throws if debits != credits.
@@ -483,21 +484,20 @@ class AccountingService {
   }
 
   Future<Map<String, dynamic>> getTrialBalance({String? asOfDate}) async {
-    final where = asOfDate != null && asOfDate.isNotEmpty
-        ? 'AND je.entry_date <= CAST(@as_of AS DATE)'
-        : '';
-    final params = asOfDate != null && asOfDate.isNotEmpty ? {'as_of': asOfDate} : null;
+    final hasDate = asOfDate != null && asOfDate.isNotEmpty;
+    final params = hasDate ? {'as_of': asOfDate} : null;
 
     final rows = await db.queryMaps(
       '''
       SELECT a.id, a.code, a.name, a.account_type,
-             COALESCE(SUM(jl.debit_paisa), 0) AS debit_paisa,
-             COALESCE(SUM(jl.credit_paisa), 0) AS credit_paisa
+             COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.debit_paisa ELSE 0 END), 0)::BIGINT AS debit_paisa,
+             COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.credit_paisa ELSE 0 END), 0)::BIGINT AS credit_paisa
       FROM accounts a
       LEFT JOIN journal_lines jl ON jl.account_id = a.id
-      LEFT JOIN journal_entries je ON je.id = jl.journal_entry_id $where
+      LEFT JOIN journal_entries je ON je.id = jl.journal_entry_id
       GROUP BY a.id
-      HAVING COALESCE(SUM(jl.debit_paisa), 0) != 0 OR COALESCE(SUM(jl.credit_paisa), 0) != 0
+      HAVING COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.debit_paisa ELSE 0 END), 0) != 0
+          OR COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.credit_paisa ELSE 0 END), 0) != 0
       ORDER BY a.code
       ''',
       params: params,
@@ -601,6 +601,686 @@ class AccountingService {
     };
   }
 
+  /// Compares Profit & Loss (P&L / Munafa) between two periods (e.g., Current Month vs Last Month,
+  /// or any Day A vs Day B) with exact paisa & percentage deltas.
+  Future<Map<String, dynamic>> compareProfitAndLoss({
+    required String currentFrom,
+    required String currentTo,
+    required String previousFrom,
+    required String previousTo,
+  }) async {
+    final current = await getProfitAndLoss(fromDate: currentFrom, toDate: currentTo);
+    final previous = await getProfitAndLoss(fromDate: previousFrom, toDate: previousTo);
+
+    Map<String, dynamic> diffMetric(String key) {
+      final cur = asInt(current[key]);
+      final prev = asInt(previous[key]);
+      final delta = cur - prev;
+      final pct = prev != 0
+          ? double.parse(((delta * 100.0) / prev.abs()).toStringAsFixed(2))
+          : (cur != 0 ? 100.0 : 0.0);
+      return {
+        'current_paisa': cur,
+        'previous_paisa': prev,
+        'delta_paisa': delta,
+        'delta_percent': pct,
+      };
+    }
+
+    return {
+      'current_period': {'from_date': currentFrom, 'to_date': currentTo},
+      'previous_period': {'from_date': previousFrom, 'to_date': previousTo},
+      'current': current,
+      'previous': previous,
+      'comparison': {
+        'revenue': diffMetric('total_revenue_paisa'),
+        'cogs': diffMetric('total_cogs_paisa'),
+        'gross_profit': diffMetric('gross_profit_paisa'),
+        'operating_expenses': diffMetric('total_operating_expenses_paisa'),
+        'net_profit': diffMetric('net_profit_paisa'),
+      },
+    };
+  }
+
+  /// Edits an existing expense by reversing its original journal entry and posting a corrected balanced entry.
+  Future<Map<String, dynamic>> updateExpense({
+    required int expenseId,
+    required String expenseDate,
+    required int expenseAccountId,
+    required int paymentAccountId,
+    required int amountPaisa,
+    required String payee,
+    required String description,
+    required String editReason,
+    required AuthUser actor,
+  }) async {
+    security.requirePermission(actor, Permissions.accountingPost);
+    if (amountPaisa <= 0) throw const ApiException(400, 'Expense amount must be positive.');
+    if (editReason.trim().isEmpty) {
+      throw const ApiException(400, 'Please enter a reason for editing this expense.');
+    }
+
+    return db.runTx((tx) async {
+      final orig = await db.queryOne('SELECT * FROM expenses WHERE id = @id FOR UPDATE',
+          params: {'id': expenseId}, session: tx);
+      if (orig == null) throw const ApiException(404, 'Expense not found');
+
+      final expAcc = await db.queryOne('SELECT code FROM accounts WHERE id = @id',
+          params: {'id': expenseAccountId}, session: tx);
+      final payAcc = await db.queryOne('SELECT code FROM accounts WHERE id = @id',
+          params: {'id': paymentAccountId}, session: tx);
+      if (expAcc == null || payAcc == null) {
+        throw const ApiException(400, 'Invalid expense or payment account.');
+      }
+
+      // Reverse original journal entry cleanly
+      if (orig['journal_entry_id'] != null) {
+        final origJeId = asInt(orig['journal_entry_id']);
+        final origJe = await db.queryOne('SELECT * FROM journal_entries WHERE id = @id',
+            params: {'id': origJeId}, session: tx);
+        if (origJe != null && origJe['status'] != 'reversed') {
+          final origLines = await db.queryMaps(
+            '''
+            SELECT jl.*, a.code AS account_code
+            FROM journal_lines jl JOIN accounts a ON a.id = jl.account_id
+            WHERE jl.journal_entry_id = @id
+            ''',
+            params: {'id': origJeId},
+            session: tx,
+          );
+          final rev = await postJournal(
+            branchId: asInt(orig['branch_id']),
+            voucherType: 'reversal',
+            voucherPrefix: 'REV',
+            entryDate: PktTime.formatDate(DateTime.now()),
+            description: 'Expense edit reversal (${orig['voucher_number']}): $editReason',
+            referenceType: 'expense',
+            referenceId: expenseId.toString(),
+            lines: origLines
+                .map((l) => JournalLineInput(
+                      accountCode: l['account_code'] as String,
+                      debitPaisa: asInt(l['credit_paisa']),
+                      creditPaisa: asInt(l['debit_paisa']),
+                      description: 'Reversal on edit: ${l['description']}',
+                    ))
+                .toList(),
+            createdByUserId: actor.id,
+            session: tx,
+          );
+          await db.execute(
+            "UPDATE journal_entries SET status = 'reversed', reversed_by_entry_id = @rev WHERE id = @id",
+            params: {'rev': asInt(rev['id']), 'id': origJeId},
+            session: tx,
+          );
+        }
+      }
+
+      // Post new balanced journal
+      final newJe = await postJournal(
+        branchId: asInt(orig['branch_id']),
+        voucherType: 'expense',
+        voucherPrefix: 'EV',
+        entryDate: expenseDate,
+        description: 'Expense ($payee): $description',
+        referenceType: 'expense',
+        referenceId: expenseId.toString(),
+        lines: [
+          JournalLineInput(accountCode: expAcc['code'] as String, debitPaisa: amountPaisa, description: description),
+          JournalLineInput(accountCode: payAcc['code'] as String, creditPaisa: amountPaisa, description: 'Paid to $payee'),
+        ],
+        createdByUserId: actor.id,
+        session: tx,
+      );
+
+      final updated = await db.queryOne(
+        '''
+        UPDATE expenses
+        SET expense_date = CAST(@dt AS DATE),
+            expense_account_id = @ea,
+            payment_account_id = @pa,
+            amount_paisa = @amt,
+            payee = @payee,
+            description = @desc,
+            voucher_number = @vn,
+            journal_entry_id = @je
+        WHERE id = @id
+        RETURNING *
+        ''',
+        params: {
+          'id': expenseId,
+          'dt': expenseDate,
+          'ea': expenseAccountId,
+          'pa': paymentAccountId,
+          'amt': amountPaisa,
+          'payee': payee,
+          'desc': description,
+          'vn': newJe['voucher_number'],
+          'je': asInt(newJe['id']),
+        },
+        session: tx,
+      );
+
+      await security.logAudit(
+        db: db,
+        branchId: asInt(orig['branch_id']),
+        actorUserId: actor.id,
+        approvedByUserId: actor.id,
+        action: 'expense.edit',
+        entityType: 'expense',
+        entityId: expenseId.toString(),
+        reason: editReason,
+        before: {
+          'amount_paisa': orig['amount_paisa'],
+          'payee': orig['payee'],
+          'description': orig['description'],
+        },
+        after: {
+          'amount_paisa': amountPaisa,
+          'payee': payee,
+          'description': description,
+        },
+        session: tx,
+      );
+
+      return updated!;
+    });
+  }
+
+  /// Channel-wise Plus (+) and Minus (-) money flow for Cash, CC (Card), SadaPay, JazzCash, EasyPaisa, Bank.
+  Future<Map<String, dynamic>> getPaymentChannelPlusMinus({
+    String? fromDate,
+    String? toDate,
+    int? branchId,
+  }) async {
+    final params = <String, dynamic>{};
+    final orderWhere = <String>["o.status IN ('completed', 'partially_refunded', 'refunded')"];
+    final refundWhere = <String>['TRUE'];
+    final expWhere = <String>['TRUE'];
+    if (fromDate != null && fromDate.isNotEmpty) {
+      orderWhere.add('o.business_date >= CAST(@from AS DATE)');
+      refundWhere.add("(r.created_at AT TIME ZONE 'Asia/Karachi')::DATE >= CAST(@from AS DATE)");
+      expWhere.add('e.expense_date >= CAST(@from AS DATE)');
+      params['from'] = fromDate;
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      orderWhere.add('o.business_date <= CAST(@to AS DATE)');
+      refundWhere.add("(r.created_at AT TIME ZONE 'Asia/Karachi')::DATE <= CAST(@to AS DATE)");
+      expWhere.add('e.expense_date <= CAST(@to AS DATE)');
+      params['to'] = toDate;
+    }
+    if (branchId != null) {
+      orderWhere.add('o.branch_id = @bid');
+      refundWhere.add('o.branch_id = @bid');
+      expWhere.add('e.branch_id = @bid');
+      params['bid'] = branchId;
+    }
+
+    final inflows = await db.queryMaps(
+      '''
+      SELECT op.payment_method,
+             COUNT(*)::INTEGER AS tx_count,
+             COALESCE(SUM(op.amount_paisa), 0)::BIGINT AS plus_paisa
+      FROM order_payments op
+      JOIN orders o ON o.id = op.order_id
+      WHERE ${orderWhere.join(' AND ')}
+      GROUP BY op.payment_method
+      ''',
+      params: params,
+    );
+
+    final refunds = await db.queryMaps(
+      '''
+      SELECT r.payment_method,
+             COUNT(*)::INTEGER AS refund_count,
+             COALESCE(SUM(r.total_paisa), 0)::BIGINT AS minus_refunds_paisa
+      FROM order_refunds r
+      JOIN orders o ON o.id = r.order_id
+      WHERE ${refundWhere.join(' AND ')}
+      GROUP BY r.payment_method
+      ''',
+      params: params,
+    );
+
+    final expRows = await db.queryMaps(
+      '''
+      SELECT a.code AS account_code, COALESCE(SUM(e.amount_paisa), 0)::BIGINT AS minus_expenses_paisa
+      FROM expenses e
+      JOIN accounts a ON a.id = e.payment_account_id
+      WHERE ${expWhere.join(' AND ')}
+      GROUP BY a.code
+      ''',
+      params: params,
+    );
+
+    final shiftMovs = await db.queryOne(
+      '''
+      SELECT
+        COALESCE(SUM(CASE WHEN scm.movement_type = 'cash_in' THEN scm.amount_paisa ELSE 0 END), 0)::BIGINT AS cash_in_paisa,
+        COALESCE(SUM(CASE WHEN scm.movement_type = 'cash_out' THEN scm.amount_paisa ELSE 0 END), 0)::BIGINT AS cash_out_paisa
+      FROM shift_cash_movements scm
+      JOIN cashier_shifts cs ON cs.id = scm.shift_id
+      WHERE 1=1
+        ${fromDate != null && fromDate.isNotEmpty ? "AND (scm.created_at AT TIME ZONE 'Asia/Karachi')::DATE >= CAST(@from AS DATE)" : ''}
+        ${toDate != null && toDate.isNotEmpty ? "AND (scm.created_at AT TIME ZONE 'Asia/Karachi')::DATE <= CAST(@to AS DATE)" : ''}
+        ${branchId != null ? 'AND cs.branch_id = @bid' : ''}
+      ''',
+      params: params,
+    );
+
+    final channels = ['cash', 'card', 'sadapay', 'jazzcash', 'easypaisa', 'bank_transfer'];
+    final inflowByMethod = {for (final r in inflows) (r['payment_method'] as String).toLowerCase(): r};
+    final refundByMethod = {for (final r in refunds) (r['payment_method'] as String).toLowerCase(): r};
+    final expByCode = {for (final r in expRows) r['account_code'] as String: asInt(r['minus_expenses_paisa'])};
+
+    final rows = <Map<String, dynamic>>[];
+    var grandPlus = 0;
+    var grandMinus = 0;
+
+    for (final ch in channels) {
+      final inf = inflowByMethod[ch];
+      final ref = refundByMethod[ch];
+      var plus = asInt(inf?['plus_paisa']);
+      var minus = asInt(ref?['minus_refunds_paisa']);
+      var cashInExtra = 0;
+      var cashOutExtra = 0;
+      var expensesOut = 0;
+
+      if (ch == 'cash') {
+        cashInExtra = asInt(shiftMovs?['cash_in_paisa']);
+        cashOutExtra = asInt(shiftMovs?['cash_out_paisa']);
+        expensesOut = expByCode[accCashInHand] ?? 0;
+      } else if (ch == 'sadapay') {
+        expensesOut = expByCode[accSadaPay] ?? 0;
+      } else if (ch == 'bank_transfer') {
+        expensesOut = expByCode[accBankMain] ?? 0;
+      } else if (ch == 'card') {
+        expensesOut = expByCode[accCardSettlement] ?? 0;
+      }
+
+      final totalPlus = plus + cashInExtra;
+      final totalMinus = minus + cashOutExtra + expensesOut;
+      final net = totalPlus - totalMinus;
+      grandPlus += totalPlus;
+      grandMinus += totalMinus;
+
+      rows.add({
+        'channel': ch,
+        'label': PaymentMethod.fromCode(ch).label,
+        'tx_count': asInt(inf?['tx_count']),
+        'sales_plus_paisa': plus,
+        'other_plus_paisa': cashInExtra,
+        'total_plus_paisa': totalPlus,
+        'refunds_minus_paisa': minus,
+        'expenses_minus_paisa': expensesOut,
+        'cash_out_minus_paisa': cashOutExtra,
+        'total_minus_paisa': totalMinus,
+        'net_paisa': net,
+      });
+    }
+
+    return {
+      'from_date': fromDate,
+      'to_date': toDate,
+      'channels': rows,
+      'grand_plus_paisa': grandPlus,
+      'grand_minus_paisa': grandMinus,
+      'grand_net_paisa': grandPlus - grandMinus,
+    };
+  }
+
+  // ===================== SAFE ACCOUNT (VAULT) =====================
+
+  Future<Map<String, dynamic>> getSafeSummary({int? branchId}) async {
+    final where = branchId != null ? 'WHERE st.branch_id = @bid' : '';
+    final params = branchId != null ? {'bid': branchId} : null;
+
+    final txs = await db.queryMaps(
+      '''
+      SELECT st.*, u1.full_name AS actor_name, u2.full_name AS approved_by_name
+      FROM safe_transactions st
+      JOIN users u1 ON u1.id = st.actor_user_id
+      LEFT JOIN users u2 ON u2.id = st.approved_by_user_id
+      $where
+      ORDER BY st.created_at DESC, st.id DESC
+      LIMIT 200
+      ''',
+      params: params,
+    );
+
+    final totals = await db.queryOne(
+      '''
+      SELECT
+        COALESCE(SUM(CASE WHEN tx_type IN ('deposit_from_till', 'owner_deposit') THEN amount_paisa ELSE 0 END), 0)::BIGINT AS total_in_paisa,
+        COALESCE(SUM(CASE WHEN tx_type IN ('owner_withdrawal', 'bank_deposit', 'expense_payout') THEN amount_paisa ELSE 0 END), 0)::BIGINT AS total_out_paisa
+      FROM safe_transactions st
+      $where
+      ''',
+      params: params,
+    );
+
+    final totalIn = asInt(totals?['total_in_paisa']);
+    final totalOut = asInt(totals?['total_out_paisa']);
+    return {
+      'safe_balance_paisa': totalIn - totalOut,
+      'total_in_paisa': totalIn,
+      'total_out_paisa': totalOut,
+      'transactions': txs,
+    };
+  }
+
+  Future<Map<String, dynamic>> recordSafeTransaction({
+    required int branchId,
+    required String txType, // deposit_from_till | owner_deposit | owner_withdrawal | bank_deposit | expense_payout
+    required int amountPaisa,
+    required String reason,
+    int? shiftId,
+    String? ownerPin,
+    required AuthUser actor,
+  }) async {
+    if (amountPaisa <= 0) throw const ApiException(400, 'Amount must be positive.');
+    if (reason.trim().isEmpty) throw const ApiException(400, 'Reason is required for every safe transaction.');
+    const allowedTypes = {'deposit_from_till', 'owner_deposit', 'owner_withdrawal', 'bank_deposit', 'expense_payout'};
+    if (!allowedTypes.contains(txType)) {
+      throw ApiException(400, 'Invalid safe transaction type "$txType".');
+    }
+
+    final isOutflow = txType == 'owner_withdrawal' || txType == 'bank_deposit' || txType == 'expense_payout';
+    int? approvedBy = actor.id;
+    if (isOutflow && !actor.has(Permissions.safeManage)) {
+      // Non-owners cannot take money out of Safe without Owner PIN; failed attempts trigger CRITICAL alert!
+      try {
+        approvedBy = await security.verifyHighValueAccessPin(
+          db: db,
+          actor: actor,
+          pin: ownerPin ?? '',
+          entityType: 'safe_account',
+          entityId: txType,
+          amountPaisa: amountPaisa,
+        );
+      } catch (_) {
+        await security.recordSecurityIncident(
+          db: db,
+          branchId: branchId,
+          actorUserId: actor.id,
+          actorUsername: actor.username,
+          incidentType: 'safe_access_attempt',
+          severity: 'critical',
+          title: 'Unauthorized Safe Withdrawal Attempt',
+          description: '${actor.fullName} attempted to withdraw ${Money(amountPaisa)} from Safe ($txType) without owner authorization.',
+          entityType: 'safe_account',
+          entityId: txType,
+          amountPaisa: amountPaisa,
+        );
+        throw const ApiException(403, 'Owner authorization PIN required to withdraw from Safe Account.');
+      }
+    }
+
+    return db.runTx((tx) async {
+      final seqRow = await db.queryOne("SELECT nextval('safe_tx_seq') AS seq", session: tx);
+      final datePart = PktTime.formatDate(DateTime.now()).replaceAll('-', '');
+      final txNumber = 'SAFE-$datePart-${asInt(seqRow?['seq'], 1).toString().padLeft(4, '0')}';
+
+      final row = await db.queryOne(
+        '''
+        INSERT INTO safe_transactions (
+          branch_id, tx_number, tx_type, amount_paisa, shift_id, reason, actor_user_id, approved_by_user_id
+        ) VALUES (
+          @bid, @tno, @ttype, @amt, @sid, @reason, @uid, @app
+        ) RETURNING *
+        ''',
+        params: {
+          'bid': branchId,
+          'tno': txNumber,
+          'ttype': txType,
+          'amt': amountPaisa,
+          'sid': shiftId,
+          'reason': reason.trim(),
+          'uid': actor.id,
+          'app': approvedBy,
+        },
+        session: tx,
+      );
+
+      // Post balanced journal between Till Cash (1010), Safe Vault (1015), Bank (1020), Owner Equity (3010)
+      List<JournalLineInput> lines;
+      switch (txType) {
+        case 'deposit_from_till':
+          lines = [
+            JournalLineInput(accountCode: accSafeVault, debitPaisa: amountPaisa, description: 'Till drop to Safe: $reason'),
+            JournalLineInput(accountCode: accCashInHand, creditPaisa: amountPaisa, description: 'Transferred to Safe ($txNumber)'),
+          ];
+          break;
+        case 'owner_deposit':
+          lines = [
+            JournalLineInput(accountCode: accSafeVault, debitPaisa: amountPaisa, description: 'Owner deposit to Safe: $reason'),
+            JournalLineInput(accountCode: accOwnerEquity, creditPaisa: amountPaisa, description: 'Owner deposit ($txNumber)'),
+          ];
+          break;
+        case 'bank_deposit':
+          lines = [
+            JournalLineInput(accountCode: accBankMain, debitPaisa: amountPaisa, description: 'Bank deposit from Safe: $reason'),
+            JournalLineInput(accountCode: accSafeVault, creditPaisa: amountPaisa, description: 'Moved from Safe to Bank ($txNumber)'),
+          ];
+          break;
+        case 'expense_payout':
+          lines = [
+            JournalLineInput(accountCode: accGeneralExpense, debitPaisa: amountPaisa, description: 'Safe payout: $reason'),
+            JournalLineInput(accountCode: accSafeVault, creditPaisa: amountPaisa, description: 'Paid from Safe ($txNumber)'),
+          ];
+          break;
+        case 'owner_withdrawal':
+        default:
+          lines = [
+            JournalLineInput(accountCode: accOwnerEquity, debitPaisa: amountPaisa, description: 'Owner withdrawal: $reason'),
+            JournalLineInput(accountCode: accSafeVault, creditPaisa: amountPaisa, description: 'Withdrawn from Safe ($txNumber)'),
+          ];
+          break;
+      }
+
+      await postJournal(
+        branchId: branchId,
+        voucherType: 'manual',
+        voucherPrefix: 'SF',
+        entryDate: PktTime.formatDate(DateTime.now()),
+        description: 'Safe $txType ($txNumber): $reason',
+        referenceType: 'safe_transaction',
+        referenceId: row!['id'].toString(),
+        lines: lines,
+        createdByUserId: actor.id,
+        session: tx,
+      );
+
+      await security.logAudit(
+        db: db,
+        branchId: branchId,
+        actorUserId: actor.id,
+        approvedByUserId: approvedBy,
+        action: 'safe.$txType',
+        entityType: 'safe_transaction',
+        entityId: row['id'].toString(),
+        reason: reason,
+        after: {'tx_number': txNumber, 'amount_paisa': amountPaisa, 'tx_type': txType},
+        session: tx,
+      );
+
+      return row;
+    });
+  }
+
+  // ===================== LIVE PETTY CASH / ADVANCE ("PATTY CHAT") =====================
+
+  Future<Map<String, dynamic>> listPettyCashAdvances({int? branchId, String? status}) async {
+    final where = <String>['TRUE'];
+    final params = <String, dynamic>{};
+    if (branchId != null) {
+      where.add('pc.branch_id = @bid');
+      params['bid'] = branchId;
+    }
+    if (status != null && status.isNotEmpty) {
+      where.add('pc.status = @st');
+      params['st'] = status;
+    }
+    final rows = await db.queryMaps(
+      '''
+      SELECT pc.*, u1.full_name AS taken_by_staff_name, u2.full_name AS settled_by_name
+      FROM petty_cash_advances pc
+      LEFT JOIN users u1 ON u1.id = pc.taken_by_user_id
+      LEFT JOIN users u2 ON u2.id = pc.settled_by_user_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY (pc.status = 'pending_settlement') DESC, pc.taken_at DESC
+      LIMIT 200
+      ''',
+      params: params,
+    );
+
+    final pendingTotal = rows
+        .where((r) => r['status'] == 'pending_settlement')
+        .fold<int>(0, (s, r) => s + asInt(r['cash_taken_paisa']));
+    final settledSpent = rows
+        .where((r) => r['status'] == 'settled')
+        .fold<int>(0, (s, r) => s + asInt(r['actual_spent_paisa']));
+
+    return {
+      'pending_count': rows.where((r) => r['status'] == 'pending_settlement').length,
+      'pending_cash_out_paisa': pendingTotal,
+      'settled_spent_paisa': settledSpent,
+      'advances': rows,
+    };
+  }
+
+  Future<Map<String, dynamic>> createPettyCashAdvance({
+    required int branchId,
+    int? shiftId,
+    required String takenByName,
+    required String purpose,
+    required int cashTakenPaisa,
+    required AuthUser actor,
+  }) async {
+    if (cashTakenPaisa <= 0) throw const ApiException(400, 'Cash taken amount must be positive.');
+    if (takenByName.trim().isEmpty || purpose.trim().isEmpty) {
+      throw const ApiException(400, 'Who took the cash and purpose are both required.');
+    }
+
+    return db.runTx((tx) async {
+      final seqRow = await db.queryOne("SELECT nextval('petty_cash_seq') AS seq", session: tx);
+      final datePart = PktTime.formatDate(DateTime.now()).replaceAll('-', '');
+      final advNo = 'PC-$datePart-${asInt(seqRow?['seq'], 1).toString().padLeft(4, '0')}';
+
+      final row = await db.queryOne(
+        '''
+        INSERT INTO petty_cash_advances (
+          branch_id, shift_id, advance_number, taken_by_name, taken_by_user_id,
+          purpose, cash_taken_paisa, status
+        ) VALUES (
+          @bid, @sid, @ano, @tname, @uid, @purp, @amt, 'pending_settlement'
+        ) RETURNING *
+        ''',
+        params: {
+          'bid': branchId,
+          'sid': shiftId,
+          'ano': advNo,
+          'tname': takenByName.trim(),
+          'uid': actor.id,
+          'purp': purpose.trim(),
+          'amt': cashTakenPaisa,
+        },
+        session: tx,
+      );
+
+      await security.logAudit(
+        db: db,
+        branchId: branchId,
+        actorUserId: actor.id,
+        action: 'petty_cash.taken',
+        entityType: 'petty_cash_advance',
+        entityId: row!['id'].toString(),
+        reason: '$takenByName took ${Money(cashTakenPaisa)} for: $purpose',
+        after: {'advance_number': advNo, 'cash_taken_paisa': cashTakenPaisa, 'status': 'pending_settlement'},
+        session: tx,
+      );
+
+      return row;
+    });
+  }
+
+  Future<Map<String, dynamic>> settlePettyCashAdvance({
+    required int advanceId,
+    required int actualSpentPaisa,
+    String receiptNote = '',
+    required AuthUser actor,
+  }) async {
+    if (actualSpentPaisa < 0) throw const ApiException(400, 'Actual spent amount cannot be negative.');
+    return db.runTx((tx) async {
+      final adv = await db.queryOne('SELECT * FROM petty_cash_advances WHERE id = @id FOR UPDATE',
+          params: {'id': advanceId}, session: tx);
+      if (adv == null) throw const ApiException(404, 'Petty cash advance not found.');
+      if (adv['status'] == 'settled') throw const ApiException(400, 'Advance is already settled.');
+
+      final taken = asInt(adv['cash_taken_paisa']);
+      final changeReturned = taken - actualSpentPaisa;
+
+      final updated = await db.queryOne(
+        '''
+        UPDATE petty_cash_advances
+        SET actual_spent_paisa = @spent,
+            change_returned_paisa = @chg,
+            receipt_note = @note,
+            status = 'settled',
+            settled_at = NOW(),
+            settled_by_user_id = @uid
+        WHERE id = @id
+        RETURNING *
+        ''',
+        params: {
+          'id': advanceId,
+          'spent': actualSpentPaisa,
+          'chg': changeReturned,
+          'note': receiptNote.trim(),
+          'uid': actor.id,
+        },
+        session: tx,
+      );
+
+      // Post expense journal for the actual spent amount
+      if (actualSpentPaisa > 0) {
+        await postJournal(
+          branchId: asInt(adv['branch_id']),
+          voucherType: 'expense',
+          voucherPrefix: 'PCE',
+          entryDate: PktTime.formatDate(DateTime.now()),
+          description: 'Petty cash settled (${adv['advance_number']} - ${adv['taken_by_name']}): ${adv['purpose']}',
+          referenceType: 'petty_cash_advance',
+          referenceId: advanceId.toString(),
+          lines: [
+            JournalLineInput(accountCode: accGeneralExpense, debitPaisa: actualSpentPaisa, description: adv['purpose'] as String),
+            JournalLineInput(accountCode: accCashInHand, creditPaisa: actualSpentPaisa, description: 'Petty cash spent by ${adv['taken_by_name']}'),
+          ],
+          createdByUserId: actor.id,
+          session: tx,
+        );
+      }
+
+      await security.logAudit(
+        db: db,
+        branchId: asInt(adv['branch_id']),
+        actorUserId: actor.id,
+        action: 'petty_cash.settled',
+        entityType: 'petty_cash_advance',
+        entityId: advanceId.toString(),
+        reason: receiptNote.isEmpty ? 'Settled petty cash' : receiptNote,
+        before: {'cash_taken_paisa': taken, 'status': 'pending_settlement'},
+        after: {
+          'actual_spent_paisa': actualSpentPaisa,
+          'change_returned_paisa': changeReturned,
+          'status': 'settled',
+        },
+        session: tx,
+      );
+
+      return updated!;
+    });
+  }
+
   Future<Map<String, dynamic>> getPayablesAging() async {
     final rows = await db.queryMaps('''
       SELECT si.id, si.invoice_number, si.voucher_number, si.supplier_id,
@@ -646,11 +1326,13 @@ class AccountingService {
   }
 
   static String _accountForPaymentMethod(String method) {
-    switch (method) {
+    switch (method.toLowerCase()) {
       case 'cash':
         return accCashInHand;
       case 'card':
         return accCardSettlement;
+      case 'sadapay':
+        return accSadaPay;
       case 'jazzcash':
       case 'easypaisa':
         return accDigitalWallets;

@@ -7,6 +7,7 @@ import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/charts.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/date_range_bar.dart';
+import '../../core/widgets/period_comparison_panel.dart';
 import '../reports/bills_list.dart';
 
 /// Landing page for the Owner and the Manager: selected dates, headline sales figures,
@@ -338,6 +339,12 @@ class _OverviewScreenState extends State<OverviewScreen> {
           )
         : const SizedBox.shrink();
 
+    final comparisonPanel = PeriodComparisonPanel(
+      state: s,
+      focusSection: 'sales',
+      compact: true,
+    );
+
     final body = phone
         ? <Widget>[
             header,
@@ -346,6 +353,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
             const SizedBox(height: ViolaSpace.s16),
             stats,
             demoNote,
+            const SizedBox(height: ViolaSpace.s16),
+            comparisonPanel,
             const SizedBox(height: ViolaSpace.s16),
             chart,
             const SizedBox(height: ViolaSpace.s16),
@@ -364,6 +373,8 @@ class _OverviewScreenState extends State<OverviewScreen> {
             const SizedBox(height: ViolaSpace.s16),
             stats,
             demoNote,
+            const SizedBox(height: ViolaSpace.s16),
+            comparisonPanel,
             const SizedBox(height: ViolaSpace.s16),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,

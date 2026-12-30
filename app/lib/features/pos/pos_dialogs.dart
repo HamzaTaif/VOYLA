@@ -634,8 +634,8 @@ class PayOutcome {
 
 typedef PaySubmit = Future<PayOutcome> Function(List<Map<String, dynamic>> payments);
 
-const _payMethods = ['cash', 'card', 'jazzcash', 'easypaisa', 'bank_transfer'];
-const _secondMethods = ['card', 'jazzcash', 'easypaisa', 'bank_transfer'];
+const _payMethods = ['cash', 'card', 'sadapay', 'jazzcash', 'easypaisa', 'bank_transfer'];
+const _secondMethods = ['card', 'sadapay', 'jazzcash', 'easypaisa', 'bank_transfer'];
 
 /// Takes payment. The dialog stays open while the request runs; if it fails the
 /// cart is untouched and the error is shown here with a Retry button.
@@ -686,7 +686,16 @@ class _PaymentDialogState extends State<PaymentDialog> {
   List<int> get _quickAmounts {
     final t = widget.totalPaisa;
     int roundUp(int step) => ((t + step - 1) ~/ step) * step;
-    final set = <int>{t, roundUp(10000), roundUp(50000), roundUp(100000)};
+    final set = <int>{
+      t,
+      if (t < 1000000) roundUp(10000),
+      if (t < 2000000) roundUp(50000),
+      roundUp(100000),
+      if (t >= 100000) roundUp(500000),
+      if (t >= 500000) roundUp(1000000),
+      if (t >= 5000000) roundUp(5000000),
+      if (t >= 10000000) roundUp(10000000),
+    };
     return set.where((v) => v >= t).toList()..sort();
   }
 
@@ -1079,9 +1088,11 @@ class _RefundDialogState extends State<_RefundDialog> {
                   decoration: const InputDecoration(labelText: 'Refund method'),
                   items: const [
                     DropdownMenuItem(value: 'cash', child: Text('Cash')),
-                    DropdownMenuItem(value: 'card', child: Text('Card')),
+                    DropdownMenuItem(value: 'card', child: Text('Credit / Debit Card')),
+                    DropdownMenuItem(value: 'sadapay', child: Text('SadaPay')),
                     DropdownMenuItem(value: 'jazzcash', child: Text('JazzCash')),
                     DropdownMenuItem(value: 'easypaisa', child: Text('EasyPaisa')),
+                    DropdownMenuItem(value: 'bank_transfer', child: Text('Bank Transfer')),
                   ],
                   onChanged: _busy ? null : (v) => setState(() => _paymentMethod = v ?? 'cash'),
                 ),

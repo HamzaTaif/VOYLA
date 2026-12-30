@@ -72,6 +72,8 @@ class KpraService {
     required int taxAmountPaisa,
     required int totalAmountPaisa,
     required int paymentMode,
+    String paymentChannel = 'cash',
+    List<Map<String, dynamic>> paymentBreakdown = const [],
     required DateTime invoiceTimeUtc,
     Session? session,
   }) async {
@@ -106,11 +108,11 @@ class KpraService {
       INSERT INTO kpra_invoices (
         branch_id, order_id, invoice_no, pos_id, ntn, route_mode, endpoint_url,
         amount_paisa, tax_rate, tax_amount_paisa, total_amount_paisa,
-        payment_mode, date_time_pkt, qr_verification_url, status
+        payment_mode, payment_channel, payment_breakdown_json, date_time_pkt, qr_verification_url, status
       ) VALUES (
         @bid, @oid, @inv, @pos_id, @ntn, @mode, @endpoint,
         @amt, @rate, @tax, @total,
-        @pmode, @dt, @qr, 'pending'
+        @pmode, @pchan, CAST(@pjson AS JSONB), @dt, @qr, 'pending'
       ) RETURNING *
       ''',
       params: {
@@ -126,6 +128,8 @@ class KpraService {
         'tax': taxAmountPaisa,
         'total': totalAmountPaisa,
         'pmode': paymentMode == 2 ? 2 : 1,
+        'pchan': paymentChannel,
+        'pjson': jsonEncode(paymentBreakdown),
         'dt': dateTimePkt,
         'qr': qrUrl,
       },
@@ -563,6 +567,88 @@ class KpraService {
     return {
       'invoices_processed': invoicesProcessed,
       'credit_notes_processed': creditNotesProcessed,
+    };
+  }
+
+  /// Returns KPRA invoice totals broken down by payment mode (Cash, CC/Card, SadaPay, JazzCash, EasyPaisa, Split).
+  Future<Map<String, dynamic>> getKpraPaymentSummary({
+    String? fromDate,
+    String? toDate,
+    int? branchId,
+  }) async {
+    final where = <String>['TRUE'];
+    final params = <String, dynamic>{};
+    if (fromDate != null && fromDate.isNotEmpty) {
+      where.add('o.business_date >= CAST(@from AS DATE)');
+      params['from'] = fromDate;
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      where.add('o.business_date <= CAST(@to AS DATE)');
+      params['to'] = toDate;
+    }
+    if (branchId != null) {
+      where.add('ki.branch_id = @bid');
+      params['bid'] = branchId;
+    }
+
+    final byChannel = await db.queryMaps(
+      '''
+      SELECT op.payment_method AS channel,
+             COUNT(DISTINCT ki.id)::INTEGER AS invoice_count,
+             COALESCE(SUM(op.amount_paisa), 0)::BIGINT AS total_amount_paisa,
+             COALESCE(SUM(ROUND(op.amount_paisa * ki.tax_amount_paisa / NULLIF(ki.total_amount_paisa, 0))), 0)::BIGINT AS tax_amount_paisa
+      FROM kpra_invoices ki
+      JOIN orders o ON o.id = ki.order_id
+      JOIN order_payments op ON op.order_id = ki.order_id
+      WHERE ${where.join(' AND ')}
+      GROUP BY op.payment_method
+      ORDER BY total_amount_paisa DESC
+      ''',
+      params: params,
+    );
+
+    final byKpraMode = await db.queryMaps(
+      '''
+      SELECT ki.payment_mode,
+             COUNT(*)::INTEGER AS invoice_count,
+             COALESCE(SUM(ki.amount_paisa), 0)::BIGINT AS amount_paisa,
+             COALESCE(SUM(ki.tax_amount_paisa), 0)::BIGINT AS tax_amount_paisa,
+             COALESCE(SUM(ki.total_amount_paisa), 0)::BIGINT AS total_amount_paisa
+      FROM kpra_invoices ki
+      JOIN orders o ON o.id = ki.order_id
+      WHERE ${where.join(' AND ')}
+      GROUP BY ki.payment_mode
+      ORDER BY ki.payment_mode ASC
+      ''',
+      params: params,
+    );
+
+    final enrichedChannels = byChannel
+        .map((r) => {
+              ...r,
+              'label': PaymentMethod.fromCode(r['channel'] as String).label,
+            })
+        .toList();
+
+    final cashRow = byKpraMode.where((r) => asInt(r['payment_mode']) == 1).firstOrNull;
+    final cardRow = byKpraMode.where((r) => asInt(r['payment_mode']) == 2).firstOrNull;
+
+    return {
+      'from_date': fromDate,
+      'to_date': toDate,
+      'cash_mode': {
+        'invoice_count': asInt(cashRow?['invoice_count']),
+        'amount_paisa': asInt(cashRow?['amount_paisa']),
+        'tax_amount_paisa': asInt(cashRow?['tax_amount_paisa']),
+        'total_amount_paisa': asInt(cashRow?['total_amount_paisa']),
+      },
+      'card_digital_mode': {
+        'invoice_count': asInt(cardRow?['invoice_count']),
+        'amount_paisa': asInt(cardRow?['amount_paisa']),
+        'tax_amount_paisa': asInt(cardRow?['tax_amount_paisa']),
+        'total_amount_paisa': asInt(cardRow?['total_amount_paisa']),
+      },
+      'by_payment_channel': enrichedChannels,
     };
   }
 

@@ -55,6 +55,7 @@ String _reasonOf(Map<String, dynamic> r) {
 class _KpraScreenState extends State<KpraScreen> {
   List<Map<String, dynamic>> _invoices = [];
   List<Map<String, dynamic>> _creditNotes = [];
+  Map<String, dynamic>? _summary;
   bool _loading = true;
   bool _refreshing = false;
   bool _reloadQueued = false;
@@ -175,9 +176,14 @@ class _KpraScreenState extends State<KpraScreen> {
     });
     try {
       final api = widget.state.api;
-      final r = await Future.wait([api.get('/api/kpra/invoices'), api.get('/api/kpra/credit-notes')]);
+      final r = await Future.wait([
+        api.get('/api/kpra/invoices'),
+        api.get('/api/kpra/credit-notes'),
+        api.get('/api/kpra/summary'),
+      ]);
       _invoices = (r[0]['invoices'] as List? ?? []).cast<Map<String, dynamic>>();
       _creditNotes = (r[1]['credit_notes'] as List? ?? []).cast<Map<String, dynamic>>();
+      _summary = r[2];
       _updatedAt = DateTime.now();
       _loadError = null;
     } catch (e) {
@@ -395,11 +401,57 @@ class _KpraScreenState extends State<KpraScreen> {
     );
 
     final simulatedCount = _invoices.where(_isSimulated).length;
+    final cashMode = (_summary?['cash_mode'] as Map<String, dynamic>?) ?? const {};
+    final cardMode = (_summary?['card_digital_mode'] as Map<String, dynamic>?) ?? const {};
+    final channels = (_summary?['by_payment_channel'] as List? ?? []).cast<Map<String, dynamic>>();
 
     return ListView(
       key: PageStorageKey('kpra-$_view'),
       padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s8, gutter, ViolaSpace.s24),
       children: [
+        if (_summary != null) ...[
+          ViolaPanel(
+            title: 'KPRA Breakdown — Cash vs Credit Card (CC) vs SadaPay',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: ViolaSpace.s12,
+                  runSpacing: ViolaSpace.s8,
+                  children: [
+                    _summaryChip(
+                      'Cash Invoices',
+                      '${toInt(cashMode['invoice_count'])} bills',
+                      formatPkr(cashMode['total_amount_paisa']),
+                      'Tax ${formatPkr(cashMode['tax_amount_paisa'])}',
+                      ViolaColors.success,
+                    ),
+                    _summaryChip(
+                      'CC / Digital Invoices',
+                      '${toInt(cardMode['invoice_count'])} bills',
+                      formatPkr(cardMode['total_amount_paisa']),
+                      'Tax ${formatPkr(cardMode['tax_amount_paisa'])}',
+                      ViolaColors.primary,
+                    ),
+                    for (final ch in channels)
+                      _summaryChip(
+                        (ch['label'] ?? prettyCode(ch['channel'])).toString(),
+                        '${toInt(ch['invoice_count'])} inv',
+                        formatPkr(ch['total_amount_paisa']),
+                        'Tax ${formatPkr(ch['tax_amount_paisa'])}',
+                        ch['channel'] == 'sadapay'
+                            ? const Color(0xFF00897B)
+                            : ch['channel'] == 'card'
+                                ? ViolaColors.primary
+                                : ViolaColors.ink,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+        ],
         Align(alignment: Alignment.centerLeft, child: selector),
         const SizedBox(height: ViolaSpace.s12),
         chips,
@@ -467,14 +519,49 @@ class _KpraScreenState extends State<KpraScreen> {
     );
   }
 
+  Widget _summaryChip(String label, String count, String total, String tax, Color accent) {
+    return Container(
+      constraints: const BoxConstraints(minWidth: 165),
+      padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
+      decoration: BoxDecoration(
+        color: ViolaColors.surfaceSubtle,
+        borderRadius: BorderRadius.circular(ViolaRadius.md),
+        border: Border.all(color: ViolaColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(label, style: ViolaType.caption12Semi.copyWith(color: accent)),
+          const SizedBox(height: 2),
+          Text(total, style: ViolaType.amount14()),
+          Text('$count · $tax', style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+        ],
+      ),
+    );
+  }
+
   Widget _statusCell(Map<String, dynamic> r, {bool simulated = false}) {
     final st = _statusOf(r);
+    final channel = (r['payment_channel'] ?? '').toString();
     return Wrap(
       spacing: ViolaSpace.s8,
       runSpacing: ViolaSpace.s4,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         _pill(_statusLabel(st), st),
+        if (channel.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: ViolaColors.primaryTint,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              prettyCode(channel),
+              style: ViolaType.caption12Semi.copyWith(color: ViolaColors.primary),
+            ),
+          ),
         if (simulated) const Text('Simulated', style: ViolaType.caption12Semi),
       ],
     );

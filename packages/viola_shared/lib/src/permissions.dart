@@ -83,6 +83,10 @@ class Permissions {
   /// Owner-only: who can sign in and what each Manager may do.
   static const accessManage = 'access.manage';
 
+  /// Owner-only: security center, login timeline, suspicious screenshots, safe withdrawals.
+  static const securityView = 'security.view';
+  static const safeManage = 'safe.manage';
+
   static const settingsManage = 'settings.manage';
 
   static final Map<StaffRole, Set<String>> roleMatrix = {
@@ -98,7 +102,7 @@ class Permissions {
       customersManage, loyaltyManage,
       reportsSales, reportsFinancial, reportsInventory, ownerDashboard,
       kpraView, kpraManage, kpraRetry,
-      settingsManage, accessManage,
+      settingsManage, accessManage, securityView, safeManage,
     },
     StaffRole.manager: {
       posOperate, posApplyDiscount, posVoidOrder, posRefund, posShiftManage,

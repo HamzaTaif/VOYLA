@@ -135,8 +135,10 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
     // 5. Chart of Accounts (Double-entry)
     final accounts = [
       (AccountingService.accCashInHand, 'Cash in Hand (Till & Safe)', 'asset', 'cash', true),
+      (AccountingService.accSafeVault, 'Safe / Vault Cash', 'asset', 'cash', true),
       (AccountingService.accBankMain, 'Meezan Bank Current A/C', 'asset', 'bank', true),
       (AccountingService.accDigitalWallets, 'JazzCash / EasyPaisa Clearing', 'asset', 'bank', true),
+      (AccountingService.accSadaPay, 'SadaPay Account', 'asset', 'bank', true),
       (AccountingService.accCardSettlement, 'POS Card Terminal Settlement', 'asset', 'bank', true),
       (AccountingService.accInventory, 'Café Ingredients Inventory', 'asset', 'inventory', true),
       (AccountingService.accAccountsPayable, 'Suppliers Accounts Payable', 'liability', 'payable', true),

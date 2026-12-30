@@ -809,4 +809,170 @@ class SupplierService {
       'journal_lines': journalLines,
     };
   }
+
+  /// Edits an existing supplier invoice (manual or imported) with balanced accounting adjustment & audit trail.
+  Future<Map<String, dynamic>> updateSupplierInvoice({
+    required int invoiceId,
+    String? invoiceNumber,
+    String? invoiceDate,
+    String? dueDate,
+    int? taxPaisa,
+    String? notes,
+    List<Map<String, dynamic>>? lines,
+    required String editReason,
+    required AuthUser actor,
+  }) async {
+    security.requirePermission(actor, Permissions.purchasesPost);
+    if (editReason.trim().isEmpty) {
+      throw const ApiException(400, 'Please enter a reason for editing this supplier invoice.');
+    }
+
+    return db.runTx((tx) async {
+      final orig = await db.queryOne('SELECT * FROM supplier_invoices WHERE id = @id FOR UPDATE',
+          params: {'id': invoiceId}, session: tx);
+      if (orig == null) throw ApiException(404, 'Supplier invoice $invoiceId not found');
+
+      final oldTotal = asInt(orig['total_paisa']);
+      final paid = asInt(orig['paid_paisa']);
+      var newSubtotal = asInt(orig['subtotal_paisa']);
+      final newTax = taxPaisa ?? asInt(orig['tax_paisa']);
+      final newInvNo = (invoiceNumber != null && invoiceNumber.trim().isNotEmpty)
+          ? invoiceNumber.trim()
+          : orig['invoice_number'] as String;
+      final newInvDate = (invoiceDate != null && invoiceDate.trim().isNotEmpty)
+          ? invoiceDate.trim()
+          : orig['invoice_date'].toString().substring(0, 10);
+      final newDueDate = (dueDate != null && dueDate.trim().isNotEmpty)
+          ? dueDate.trim()
+          : orig['due_date'].toString().substring(0, 10);
+      final newNotes = notes ?? (orig['notes'] as String? ?? '');
+
+      if (lines != null && lines.isNotEmpty) {
+        newSubtotal = 0;
+        final parsed = <Map<String, dynamic>>[];
+        for (final l in lines) {
+          final ingId = asInt(l['ingredient_id']);
+          final qty = asDouble(l['quantity']);
+          final unit = (l['unit'] as String).trim();
+          final unitPrice = asInt(l['unit_price_paisa']);
+          if (qty <= 0 || unitPrice < 0) {
+            throw const ApiException(400, 'Line quantity must be > 0 and unit price >= 0.');
+          }
+          final ing = await db.queryOne('SELECT base_unit FROM ingredients WHERE id = @id',
+              params: {'id': ingId}, session: tx);
+          if (ing == null) throw ApiException(400, 'Ingredient $ingId not found');
+          final qtyBase = UnitConverter.convert(qty, unit, ing['base_unit'] as String);
+          final lineTotal = (qty * unitPrice).round();
+          newSubtotal += lineTotal;
+          parsed.add({
+            'ingredient_id': ingId,
+            'quantity_entered': qty,
+            'unit_entered': UnitConverter.parse(unit).canonicalCode,
+            'quantity_base': qtyBase,
+            'unit_price_paisa': unitPrice,
+            'line_total_paisa': lineTotal,
+          });
+        }
+        await db.execute('DELETE FROM supplier_invoice_lines WHERE supplier_invoice_id = @id',
+            params: {'id': invoiceId}, session: tx);
+        for (final p in parsed) {
+          await db.execute(
+            '''
+            INSERT INTO supplier_invoice_lines (
+              supplier_invoice_id, ingredient_id, quantity_entered, unit_entered,
+              quantity_base, unit_price_paisa, line_total_paisa
+            ) VALUES (@sid, @ingredient_id, @quantity_entered, @unit_entered, @quantity_base, @unit_price_paisa, @line_total_paisa)
+            ''',
+            params: {'sid': invoiceId, ...p},
+            session: tx,
+          );
+        }
+      }
+
+      final newTotal = newSubtotal + newTax;
+      if (newTotal < paid) {
+        throw ApiException(
+          400,
+          'New invoice total (${Money(newTotal)}) cannot be less than already paid amount (${Money(paid)}).',
+        );
+      }
+      final newStatus = paid == 0 ? 'posted' : (paid >= newTotal ? 'paid' : 'partially_paid');
+
+      await db.execute(
+        '''
+        UPDATE supplier_invoices
+        SET invoice_number = @ino,
+            invoice_date = CAST(@idate AS DATE),
+            due_date = CAST(@ddate AS DATE),
+            subtotal_paisa = @sub,
+            tax_paisa = @tax,
+            total_paisa = @tot,
+            status = @st,
+            notes = @notes
+        WHERE id = @id
+        ''',
+        params: {
+          'id': invoiceId,
+          'ino': newInvNo,
+          'idate': newInvDate,
+          'ddate': newDueDate,
+          'sub': newSubtotal,
+          'tax': newTax,
+          'tot': newTotal,
+          'st': newStatus,
+          'notes': newNotes,
+        },
+        session: tx,
+      );
+
+      // Post delta accounting adjustment if total changed
+      final delta = newTotal - oldTotal;
+      if (delta != 0) {
+        final absDelta = delta.abs();
+        await accounting.postJournal(
+          branchId: asInt(orig['branch_id']),
+          voucherType: 'purchase',
+          voucherPrefix: 'PVA',
+          entryDate: PktTime.formatDate(DateTime.now()),
+          description: 'Supplier invoice edit adjustment ($newInvNo): $editReason',
+          referenceType: 'supplier_invoice',
+          referenceId: invoiceId.toString(),
+          lines: delta > 0
+              ? [
+                  JournalLineInput(accountCode: AccountingService.accInventory, debitPaisa: absDelta),
+                  JournalLineInput(
+                    accountCode: AccountingService.accAccountsPayable,
+                    creditPaisa: absDelta,
+                    supplierId: asInt(orig['supplier_id']),
+                  ),
+                ]
+              : [
+                  JournalLineInput(
+                    accountCode: AccountingService.accAccountsPayable,
+                    debitPaisa: absDelta,
+                    supplierId: asInt(orig['supplier_id']),
+                  ),
+                  JournalLineInput(accountCode: AccountingService.accInventory, creditPaisa: absDelta),
+                ],
+          createdByUserId: actor.id,
+          session: tx,
+        );
+      }
+
+      await security.logAudit(
+        db: db,
+        branchId: asInt(orig['branch_id']),
+        actorUserId: actor.id,
+        action: 'supplier_invoice.edit',
+        entityType: 'supplier_invoice',
+        entityId: invoiceId.toString(),
+        reason: editReason.trim(),
+        before: {'invoice_number': orig['invoice_number'], 'total_paisa': oldTotal},
+        after: {'invoice_number': newInvNo, 'total_paisa': newTotal},
+        session: tx,
+      );
+
+      return getPurchaseVoucher(invoiceId, session: tx);
+    });
+  }
 }

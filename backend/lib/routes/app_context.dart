@@ -11,6 +11,7 @@ import '../services/pos_service.dart';
 import '../services/printer_service.dart';
 import '../services/realtime_hub.dart';
 import '../services/report_service.dart';
+import '../services/smart_import_agent.dart';
 import '../services/supplier_service.dart';
 
 class AppContext {
@@ -25,6 +26,7 @@ class AppContext {
   final PosService pos;
   final SupplierService suppliers;
   final ExcelService excel;
+  final SmartImportAgent smartImport;
   final ReportService reports;
 
   AppContext._({
@@ -39,6 +41,7 @@ class AppContext {
     required this.pos,
     required this.suppliers,
     required this.excel,
+    required this.smartImport,
     required this.reports,
   });
 
@@ -63,6 +66,7 @@ class AppContext {
     );
     final suppliers = SupplierService(db, security, accounting, inventory);
     final excel = ExcelService(db, inventory, suppliers);
+    final smartImport = SmartImportAgent(db, security, inventory, suppliers);
     final reports = ReportService(db, inventory);
 
     return AppContext._(
@@ -77,6 +81,7 @@ class AppContext {
       pos: pos,
       suppliers: suppliers,
       excel: excel,
+      smartImport: smartImport,
       reports: reports,
     );
   }

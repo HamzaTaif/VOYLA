@@ -233,6 +233,109 @@ class _PurchaseVoucherViewState extends State<PurchaseVoucherView> {
     }
   }
 
+  Future<void> _editInvoice() async {
+    final v = _v;
+    if (v == null) return;
+    final invNoCtrl = TextEditingController(text: (v['invoice_number'] ?? '').toString());
+    final dateCtrl = TextEditingController(text: (v['invoice_date'] ?? '').toString().split('T').first);
+    final dueCtrl = TextEditingController(text: (v['due_date'] ?? '').toString().split('T').first);
+    final taxCtrl = TextEditingController(text: (toInt(v['tax_paisa']) / 100.0).toStringAsFixed(0));
+    final notesCtrl = TextEditingController(text: (v['notes'] ?? '').toString());
+    final reasonCtrl = TextEditingController();
+    String? err;
+    var saving = false;
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setModal) => AlertDialog(
+          title: Text('Edit Invoice ${v['voucher_number']}'),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: invNoCtrl, decoration: const InputDecoration(labelText: 'Supplier invoice number')),
+                  const SizedBox(height: ViolaSpace.s8),
+                  Row(
+                    children: [
+                      Expanded(child: TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Invoice date (YYYY-MM-DD)'))),
+                      const SizedBox(width: ViolaSpace.s8),
+                      Expanded(child: TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due date (YYYY-MM-DD)'))),
+                    ],
+                  ),
+                  const SizedBox(height: ViolaSpace.s8),
+                  TextField(
+                    controller: taxCtrl,
+                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Tax (PKR)', prefixText: 'PKR '),
+                  ),
+                  const SizedBox(height: ViolaSpace.s8),
+                  TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes')),
+                  const SizedBox(height: ViolaSpace.s8),
+                  TextField(
+                    controller: reasonCtrl,
+                    decoration: const InputDecoration(labelText: 'Edit reason (audit log)', hintText: 'e.g. Fixed bill number / tax typo'),
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: ViolaSpace.s8),
+                    InlineMessage(err!, isError: true),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: saving ? null : () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      setModal(() {
+                        saving = true;
+                        err = null;
+                      });
+                      try {
+                        final taxPaisa = (double.tryParse(taxCtrl.text.trim()) ?? 0) * 100;
+                        await widget.state.api.put('/api/supplier-invoices/${widget.invoiceId}', {
+                          'invoice_number': invNoCtrl.text.trim(),
+                          'invoice_date': dateCtrl.text.trim(),
+                          if (dueCtrl.text.trim().isNotEmpty) 'due_date': dueCtrl.text.trim(),
+                          'tax_paisa': taxPaisa.round(),
+                          'notes': notesCtrl.text.trim(),
+                          'reason': reasonCtrl.text.trim().isEmpty ? 'Manual invoice edit' : reasonCtrl.text.trim(),
+                        });
+                        await widget.store.load();
+                        if (dCtx.mounted) Navigator.pop(dCtx, true);
+                      } catch (e) {
+                        setModal(() {
+                          saving = false;
+                          err = friendlyError(e);
+                        });
+                      }
+                    },
+              child: Text(saving ? 'Saving...' : 'Save changes'),
+            ),
+          ],
+        ),
+      ),
+    );
+    invNoCtrl.dispose();
+    dateCtrl.dispose();
+    dueCtrl.dispose();
+    taxCtrl.dispose();
+    notesCtrl.dispose();
+    reasonCtrl.dispose();
+    if (saved == true && mounted) {
+      setState(() {
+        _actionError = null;
+        _actionNote = 'Invoice updated and accounting ledger synced.';
+      });
+      await _load();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final v = _v;
@@ -359,6 +462,12 @@ class _PurchaseVoucherViewState extends State<PurchaseVoucherView> {
       fullscreen: widget.fullscreen,
       body: body,
       actions: [
+        if (v != null && canReceive)
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _editInvoice,
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('Edit invoice'),
+          ),
         if (v != null && !received && canReceive)
           OutlinedButton.icon(
             onPressed: _busy ? null : _receive,

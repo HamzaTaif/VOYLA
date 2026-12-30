@@ -39,8 +39,10 @@ class PrinterService {
     String lr(String left, String right) {
       final space = cols - left.length - right.length;
       if (space >= 1) return '$left${' ' * space}$right';
-      final maxLeft = (cols - right.length - 1).clamp(1, cols);
-      return '${left.substring(0, maxLeft)} $right';
+      if (right.length >= cols - 1) return '$left\n$right';
+      // Wrap cleanly onto two lines for high-value bills (e.g. >= 100,000 PKR on 58mm paper)
+      final rightPad = (cols - right.length).clamp(0, cols);
+      return '$left\n${' ' * rightPad}$right';
     }
 
     b.writeln(dsep);
@@ -69,14 +71,26 @@ class PrinterService {
     b.writeln(lr('Order #:', order['order_number'].toString()));
     b.writeln(lr('Type:', '${order['order_type']} (${order['order_source']})'));
     if (order['table_number'] != null) {
-      b.writeln(lr('Table:', order['table_number'].toString()));
+      b.writeln(lr('Table / Guests:', '${order['table_number']} (${asInt(order['guest_count'], 1)} pax)'));
+    } else if (asInt(order['guest_count'], 1) > 1) {
+      b.writeln(lr('Guests:', '${asInt(order['guest_count'], 1)} pax'));
+    }
+    final serverNo = (order['server_no'] as String? ?? '').trim();
+    final waiterName = (order['waiter_name'] as String? ?? '').trim();
+    if (serverNo.isNotEmpty || waiterName.isNotEmpty) {
+      b.writeln(lr('Server:', serverNo.isNotEmpty ? serverNo : waiterName));
     }
     final completedAt = order['completed_at'] ?? order['created_at'];
     final dt = DateTime.tryParse(completedAt.toString()) ?? DateTime.now();
     b.writeln(lr('Date:', PktTime.formatReceipt(dt)));
+    final punchComment = (order['punch_comment'] as String? ?? '').trim();
+    if (punchComment.isNotEmpty) {
+      b.writeln('Comment: $punchComment');
+    }
     b.writeln(sep);
 
     for (final it in items) {
+      if ((it['item_status'] as String? ?? 'active') != 'active') continue;
       final qty = asInt(it['quantity']);
       final name = it['variant_name'] != null && (it['variant_name'] as String).isNotEmpty
           ? '${it['item_name']} (${it['variant_name']})'
@@ -96,7 +110,7 @@ class PrinterService {
       b.writeln(lr('Discount:', '-${Money(discount).format()}'));
     }
     b.writeln(lr(
-      'KPRA Sales Tax (${asDouble(order['tax_rate']).toStringAsFixed(0)}%):',
+      'Tax (${asDouble(order['tax_rate']).toStringAsFixed(0)}%):',
       Money(asInt(order['tax_paisa'])).format(),
     ));
     b.writeln(dsep);
@@ -104,8 +118,9 @@ class PrinterService {
     b.writeln(dsep);
 
     for (final p in payments) {
+      final method = PaymentMethod.fromCode((p['payment_method'] as String?) ?? 'cash').label;
       b.writeln(lr(
-        'Paid (${p['payment_method']}):',
+        'Paid ($method):',
         Money(asInt(p['amount_paisa'])).format(),
       ));
     }
@@ -136,18 +151,29 @@ class PrinterService {
     required Map<String, dynamic> order,
     required List<Map<String, dynamic>> stationItems,
     required String station,
+    String kotNumber = '',
     int paperWidthMm = 80,
   }) {
     final cols = paperWidthMm <= 58 ? 32 : 48;
     final sep = '=' * cols;
     final b = StringBuffer();
     b.writeln(sep);
-    b.writeln('KITCHEN TICKET — ${station.toUpperCase()}');
-    b.writeln('Order: ${order['order_number']} | ${order['order_type']} (${order['order_source']})');
+    b.writeln('KOT ${kotNumber.isNotEmpty ? kotNumber : ''} — ${station.toUpperCase()}');
+    b.writeln('Order: ${order['order_number']} | ${order['order_type']}');
     if (order['table_number'] != null) {
-      b.writeln('TABLE: ${order['table_number']} (Guests: ${order['guest_count']})');
+      b.writeln('TABLE: ${order['table_number']} | GUESTS: ${asInt(order['guest_count'], 1)}');
+    } else {
+      b.writeln('GUESTS: ${asInt(order['guest_count'], 1)}');
+    }
+    final serverNo = (order['server_no'] as String? ?? '').trim();
+    if (serverNo.isNotEmpty) {
+      b.writeln('SERVER: $serverNo');
     }
     b.writeln('Time: ${PktTime.formatReceipt(DateTime.now())}');
+    final punchComment = (order['punch_comment'] as String? ?? '').trim();
+    if (punchComment.isNotEmpty) {
+      b.writeln('ORDER COMMENT: $punchComment');
+    }
     b.writeln(sep);
     for (final it in stationItems) {
       b.writeln('[${it['quantity']}x] ${it['item_name']} ${it['variant_name'] ?? ''}');

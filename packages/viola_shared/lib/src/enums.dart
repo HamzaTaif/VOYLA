@@ -67,7 +67,8 @@ enum KitchenStatus {
 
 enum PaymentMethod {
   cash('cash', 'Cash', 1),
-  card('card', 'Card Terminal', 2),
+  card('card', 'Credit / Debit Card', 2),
+  sadaPay('sadapay', 'SadaPay', 2),
   jazzCash('jazzcash', 'JazzCash', 2),
   easyPaisa('easypaisa', 'EasyPaisa', 2),
   bankTransfer('bank_transfer', 'Bank Transfer', 2),
@@ -82,7 +83,7 @@ enum PaymentMethod {
   const PaymentMethod(this.code, this.label, this.kpraPaymentMode);
 
   static PaymentMethod fromCode(String code) => PaymentMethod.values.firstWhere(
-        (e) => e.code == code,
+        (e) => e.code == code.toLowerCase(),
         orElse: () => PaymentMethod.cash,
       );
 }

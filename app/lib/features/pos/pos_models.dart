@@ -59,6 +59,9 @@ class DraftTicket {
   String orderSource = 'counter';
   int? tableId;
   String tableLabel = '';
+  int guestCount = 1;
+  String serverNo = '';
+  String punchComment = '';
   int? customerId;
   String customerName = '';
   String customerPhone = '';
@@ -85,6 +88,9 @@ class DraftTicket {
         orderType,
         orderSource,
         tableId,
+        guestCount,
+        serverNo,
+        punchComment,
         customerId,
         customerName,
         customerPhone,

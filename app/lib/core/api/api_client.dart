@@ -64,6 +64,21 @@ class ViolaApiClient {
     return _decode(resp);
   }
 
+  Future<Uint8List> postBytes(String path, [Map<String, dynamic>? body]) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$normalizedBaseUrl$path'),
+          headers: _headers(),
+          body: jsonEncode(body ?? const {}),
+        )
+        .timeout(_bytesTimeout);
+    if (resp.statusCode >= 200 && resp.statusCode < 300) {
+      return resp.bodyBytes;
+    }
+    _decode(resp);
+    return Uint8List(0);
+  }
+
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body) async {
     final resp = await _http
         .put(
@@ -75,12 +90,12 @@ class ViolaApiClient {
     return _decode(resp);
   }
 
-  Future<Map<String, dynamic>> patch(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> patch(String path, [Map<String, dynamic>? body]) async {
     final resp = await _http
         .patch(
           Uri.parse('$normalizedBaseUrl$path'),
           headers: _headers(),
-          body: jsonEncode(body),
+          body: jsonEncode(body ?? const {}),
         )
         .timeout(_requestTimeout);
     return _decode(resp);

@@ -225,6 +225,73 @@ class ViolaPanel extends StatelessWidget {
   }
 }
 
+/// Convenience card widget matching ViolaPanel styling for enterprise panels.
+class ViolaCard extends StatelessWidget {
+  final String? title;
+  final String? subtitle;
+  final Widget? trailing;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+
+  const ViolaCard({
+    super.key,
+    this.title,
+    this.subtitle,
+    this.trailing,
+    required this.child,
+    this.padding = const EdgeInsets.all(ViolaSpace.s16),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasHeader = title != null || subtitle != null || trailing != null;
+    return Container(
+      decoration: BoxDecoration(
+        color: ViolaColors.surface,
+        borderRadius: BorderRadius.circular(ViolaRadius.lg),
+        border: Border.all(color: ViolaColors.border),
+        boxShadow: const [
+          BoxShadow(color: Color(0x071A1E2E), blurRadius: 10, offset: Offset(0, 2)),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasHeader)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s12, ViolaSpace.s16, ViolaSpace.s8),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (title != null) Text(title!, style: ViolaType.body16Bold),
+                        if (subtitle != null && subtitle!.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(subtitle!, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (trailing != null) ...[
+                    const SizedBox(width: ViolaSpace.s8),
+                    Flexible(child: trailing!),
+                  ],
+                ],
+              ),
+            ),
+          if (hasHeader) const Divider(height: 1),
+          Padding(padding: padding, child: child),
+        ],
+      ),
+    );
+  }
+}
+
 /// Consistent status badge showing both clear text label and subtle semantic border/tint.
 class StatusPill extends StatelessWidget {
   final String label;

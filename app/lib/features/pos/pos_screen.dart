@@ -451,6 +451,199 @@ class _PosScreenState extends State<PosScreen> {
     return parts.join(' • ');
   }
 
+  Future<void> _openQuickCustomerPhoneDialog() async {
+    final t = _ticket;
+    final phoneCtrl = TextEditingController(text: t.customerPhone);
+    final nameCtrl = TextEditingController(text: t.customerName);
+    Map<String, dynamic>? found;
+    var lookingUp = false;
+    var applyWinback = false;
+
+    Future<void> lookupPhone(StateSetter setModal) async {
+      final ph = phoneCtrl.text.trim();
+      if (ph.length < 4) {
+        setModal(() => found = null);
+        return;
+      }
+      setModal(() => lookingUp = true);
+      try {
+        final res = await _state.api.get('/api/customers/lookup?phone=${Uri.encodeQueryComponent(ph)}');
+        final c = res['customer'] as Map<String, dynamic>?;
+        setModal(() {
+          found = c;
+          lookingUp = false;
+          if (c != null && nameCtrl.text.trim().isEmpty) {
+            nameCtrl.text = (c['full_name'] ?? '').toString();
+          }
+          if (c != null && c['has_active_winback_discount'] == true) {
+            applyWinback = true;
+          }
+        });
+      } catch (_) {
+        setModal(() => lookingUp = false);
+      }
+    }
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setModal) {
+          final hasWinback = found != null && found!['has_active_winback_discount'] == true;
+          final wbType = (found?['winback_discount_type'] ?? '').toString();
+          final wbVal = toInt(found?['winback_discount_value']);
+          final wbLabel = wbType == 'percent' ? '$wbVal% OFF' : '${formatPkr(wbVal)} OFF';
+          final daysSince = found?['days_since_last_order'];
+
+          return AlertDialog(
+            title: const Text('Customer Phone & Name (Takeaway / Regulars)'),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Enter phone & name — new takeaway customers are saved automatically so you can track inactive regulars & send win-back discounts.',
+                      style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: phoneCtrl,
+                            autofocus: true,
+                            keyboardType: TextInputType.phone,
+                            decoration: const InputDecoration(
+                              labelText: 'Phone Number',
+                              hintText: '03xx-xxxxxxx',
+                              prefixIcon: Icon(Icons.phone_outlined),
+                            ),
+                            onSubmitted: (_) => lookupPhone(setModal),
+                          ),
+                        ),
+                        const SizedBox(width: ViolaSpace.s8),
+                        OutlinedButton.icon(
+                          onPressed: lookingUp ? null : () => lookupPhone(setModal),
+                          icon: lookingUp
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.search, size: 18),
+                          label: const Text('Check'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: ViolaSpace.s12),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Customer Name',
+                        hintText: 'e.g. Ali Khan',
+                        prefixIcon: Icon(Icons.person_outline),
+                      ),
+                    ),
+                    if (found != null) ...[
+                      const SizedBox(height: ViolaSpace.s12),
+                      Container(
+                        padding: const EdgeInsets.all(ViolaSpace.s12),
+                        decoration: BoxDecoration(
+                          color: hasWinback ? ViolaColors.successBg : ViolaColors.primaryTint,
+                          borderRadius: BorderRadius.circular(ViolaRadius.md),
+                          border: Border.all(
+                            color: hasWinback ? ViolaColors.successBorder : ViolaColors.primaryBorder,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Returning Customer: ${found!['full_name']}',
+                              style: ViolaType.body14Bold.copyWith(
+                                color: hasWinback ? ViolaColors.success : ViolaColors.primary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${toInt(found!['order_count'])} orders'
+                              '${daysSince != null ? ' • Last ordered $daysSince ${toInt(daysSince) == 1 ? 'day' : 'days'} ago' : ''}'
+                              ' • Usually eats: ${found!['favorite_dish'] ?? '—'}',
+                              style: ViolaType.caption12,
+                            ),
+                            if (hasWinback) ...[
+                              const SizedBox(height: ViolaSpace.s8),
+                              CheckboxListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                value: applyWinback,
+                                onChanged: (v) => setModal(() => applyWinback = v ?? false),
+                                title: Text(
+                                  'Apply Win-Back Discount ($wbLabel) to this bill',
+                                  style: ViolaType.body14Semi.copyWith(color: ViolaColors.success),
+                                ),
+                                subtitle: Text(
+                                  (found!['winback_discount_reason'] ?? 'Win-back offer').toString(),
+                                  style: ViolaType.caption12,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              if (t.customerPhone.isNotEmpty || t.customerId != null)
+                TextButton(
+                  onPressed: () {
+                    _mutate(() {
+                      t.customerId = null;
+                      t.customerPhone = '';
+                      t.customerName = '';
+                    });
+                    Navigator.pop(dCtx, false);
+                  },
+                  child: const Text('Clear'),
+                ),
+              TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('Cancel')),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(dCtx, true),
+                child: const Text('Save to Order'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (saved == true) {
+      final ph = phoneCtrl.text.trim();
+      final nm = nameCtrl.text.trim();
+      _mutate(() {
+        t.customerPhone = ph;
+        t.customerName = nm;
+        t.customerId = found != null ? toInt(found!['id']) : null;
+        if (applyWinback && found != null && found!['has_active_winback_discount'] == true) {
+          final wbType = (found!['winback_discount_type'] ?? '').toString();
+          final wbVal = toInt(found!['winback_discount_value']);
+          final sub = _subtotalPaisa;
+          final calcDiscount = wbType == 'percent'
+              ? Money(sub).percent(wbVal.toDouble()).paisa
+              : wbVal;
+          t.discountPaisa = calcDiscount.clamp(0, sub);
+          t.discountReason = 'Win-back discount (${wbType == 'percent' ? '$wbVal%' : formatPkr(wbVal)})';
+        }
+      });
+      if (applyWinback && found != null && mounted) {
+        showToast(context, 'Win-back discount applied to ${nm.isNotEmpty ? nm : ph}!');
+      }
+    }
+    phoneCtrl.dispose();
+    nameCtrl.dispose();
+  }
+
   Future<void> _editOrderDetails() async {
     final ok = await showOrderDetailsDialog(
       context,
@@ -473,6 +666,9 @@ class _PosScreenState extends State<PosScreen> {
         'order_type': t.orderType,
         'order_source': t.orderSource,
         'table_id': t.tableId,
+        'guest_count': t.guestCount,
+        'server_no': t.serverNo,
+        'punch_comment': t.punchComment,
         'customer_id': t.customerId,
         'customer_name': t.customerName,
         'customer_phone': t.customerPhone,
@@ -1257,16 +1453,171 @@ class _PosScreenState extends State<PosScreen> {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, 0, ViolaSpace.s16, ViolaSpace.s8),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Text(_orderSummary(t), maxLines: 2, overflow: TextOverflow.ellipsis, style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(_orderSummary(t), maxLines: 2, overflow: TextOverflow.ellipsis, style: ViolaType.body14.copyWith(color: ViolaColors.muted)),
+                  ),
+                  const SizedBox(width: ViolaSpace.s8),
+                  OutlinedButton.icon(
+                    onPressed: _editOrderDetails,
+                    icon: const Icon(Icons.tune_outlined, size: 18),
+                    label: const Text('Details'),
+                  ),
+                ],
               ),
-              const SizedBox(width: ViolaSpace.s8),
-              OutlinedButton.icon(
-                onPressed: _editOrderDetails,
-                icon: const Icon(Icons.tune_outlined, size: 18),
-                label: const Text('Details'),
+              const SizedBox(height: ViolaSpace.s8),
+              // Fast inline Customer Phone+Name (auto-saves takeaway customers & checks Win-Back Discounts) / Server / Guests / Comment strip
+              Wrap(
+                spacing: ViolaSpace.s8,
+                runSpacing: ViolaSpace.s4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ActionChip(
+                    avatar: Icon(
+                      Icons.phone_outlined,
+                      size: 16,
+                      color: t.customerPhone.isNotEmpty ? ViolaColors.primary : null,
+                    ),
+                    backgroundColor: t.customerPhone.isNotEmpty
+                        ? ViolaColors.primaryTint
+                        : (t.orderType == 'takeaway' ? ViolaColors.warningBg : null),
+                    label: Text(
+                      t.customerPhone.isNotEmpty
+                          ? '${t.customerName.isNotEmpty ? '${t.customerName} • ' : ''}${t.customerPhone}'
+                          : (t.orderType == 'takeaway' ? '+ Takeaway Phone & Name' : '+ Customer Phone'),
+                      style: t.customerPhone.isNotEmpty
+                          ? ViolaType.caption12Semi.copyWith(color: ViolaColors.primary)
+                          : null,
+                    ),
+                    onPressed: _openQuickCustomerPhoneDialog,
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.badge_outlined, size: 16),
+                    label: Text(t.serverNo.isEmpty ? 'Server #' : 'Server: ${t.serverNo}'),
+                    onPressed: () async {
+                      final ctrl = TextEditingController(text: t.serverNo);
+                      final v = await showDialog<String>(
+                        context: context,
+                        builder: (dCtx) => AlertDialog(
+                          title: const Text('Server / Waiter Number'),
+                          content: TextField(
+                            controller: ctrl,
+                            autofocus: true,
+                            decoration: const InputDecoration(labelText: 'Server No or Name (e.g. S-01)'),
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Cancel')),
+                            ElevatedButton(onPressed: () => Navigator.pop(dCtx, ctrl.text.trim()), child: const Text('Set')),
+                          ],
+                        ),
+                      );
+                      ctrl.dispose();
+                      if (v != null) _mutate(() => t.serverNo = v);
+                    },
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: ViolaColors.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: ViolaColors.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.people_outline, size: 15, color: ViolaColors.muted),
+                        const SizedBox(width: 4),
+                        InkWell(
+                          onTap: t.guestCount > 1 ? () => _mutate(() => t.guestCount--) : null,
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Icon(Icons.remove, size: 15),
+                          ),
+                        ),
+                        Text('${t.guestCount} pax', style: ViolaType.caption12Semi),
+                        InkWell(
+                          onTap: () => _mutate(() => t.guestCount++),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Icon(Icons.add, size: 15),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.comment_outlined, size: 16),
+                    label: Text(t.punchComment.isEmpty ? 'Punch comment' : t.punchComment),
+                    onPressed: () async {
+                      final ctrl = TextEditingController(text: t.punchComment);
+                      final v = await showDialog<String>(
+                        context: context,
+                        builder: (dCtx) => AlertDialog(
+                          title: const Text('Punching Comment (Kitchen & Audit)'),
+                          content: TextField(
+                            controller: ctrl,
+                            autofocus: true,
+                            maxLines: 2,
+                            decoration: const InputDecoration(labelText: 'Special instruction / comment'),
+                          ),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Cancel')),
+                            ElevatedButton(onPressed: () => Navigator.pop(dCtx, ctrl.text.trim()), child: const Text('Save')),
+                          ],
+                        ),
+                      );
+                      ctrl.dispose();
+                      if (v != null) _mutate(() => t.punchComment = v);
+                    },
+                  ),
+                  if (!empty)
+                    ActionChip(
+                      avatar: const Icon(Icons.science_outlined, size: 16, color: ViolaColors.primary),
+                      label: const Text('Recipe Usage'),
+                      onPressed: () async {
+                        try {
+                          final res = await _state.api.post('/api/orders/preview-recipe', {
+                            'items': t.lines.map((l) => l.toOrderItem()).toList(),
+                          });
+                          final ings = (res['ingredients'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+                          if (!mounted) return;
+                          showDialog(
+                            context: context,
+                            builder: (dCtx) => AlertDialog(
+                              title: const Text('Kitchen Recipe Ingredient Breakdown'),
+                              content: SizedBox(
+                                width: 400,
+                                child: ings.isEmpty
+                                    ? const Text('No recipes configured yet for the items in this cart.')
+                                    : Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          for (final i in ings)
+                                            ListTile(
+                                              dense: true,
+                                              contentPadding: EdgeInsets.zero,
+                                              title: Text((i['ingredient_name'] ?? '').toString(), style: ViolaType.body14Semi),
+                                              subtitle: Text('Est. cost: ${formatPkr(toInt(i['estimated_cost_paisa']))}'),
+                                              trailing: Text((i['friendly_quantity'] ?? '').toString(), style: ViolaType.amount14()),
+                                            ),
+                                        ],
+                                      ),
+                              ),
+                              actions: [
+                                ElevatedButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Close')),
+                              ],
+                            ),
+                          );
+                        } catch (e) {
+                          if (mounted) showToast(context, friendlyError(e), isError: true);
+                        }
+                      },
+                    ),
+                ],
               ),
             ],
           ),
@@ -1309,7 +1660,13 @@ class _PosScreenState extends State<PosScreen> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   const Text('Total', style: ViolaType.title20),
-                  Text(formatPkr(_totalPaisa), style: ViolaType.amount24()),
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(formatPkr(_totalPaisa), style: ViolaType.amount24()),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: ViolaSpace.s12),
@@ -1382,9 +1739,13 @@ class _PosScreenState extends State<PosScreen> {
                     ),
                   ),
                   const SizedBox(width: ViolaSpace.s8),
-                  SizedBox(
-                    width: 108,
-                    child: Text(formatPkr(l.lineTotalPaisa), textAlign: TextAlign.right, maxLines: 1, style: ViolaType.amount14()),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 84, maxWidth: 140),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(formatPkr(l.lineTotalPaisa), textAlign: TextAlign.right, maxLines: 1, style: ViolaType.amount14()),
+                    ),
                   ),
                 ],
               ),
@@ -1392,10 +1753,17 @@ class _PosScreenState extends State<PosScreen> {
           ),
           Row(
             children: [
+              // Pressing '-' at quantity 1 smoothly decrements to 0 and removes the item ("tea idea")
               IconButton(
-                tooltip: 'One less ${l.itemName}',
+                tooltip: l.quantity > 1 ? 'One less ${l.itemName}' : 'Set ${l.itemName} to 0 (remove)',
                 icon: const Icon(Icons.remove_circle_outline),
-                onPressed: l.quantity > 1 ? () => _mutate(() => l.quantity--) : null,
+                onPressed: () => _mutate(() {
+                  if (l.quantity > 1) {
+                    l.quantity--;
+                  } else {
+                    _ticket.lines.remove(l);
+                  }
+                }),
               ),
               SizedBox(
                 width: 32,

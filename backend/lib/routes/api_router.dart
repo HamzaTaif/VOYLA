@@ -11,6 +11,7 @@ import '../db/database.dart';
 import '../services/accounting_service.dart';
 import '../services/report_service.dart';
 import 'app_context.dart';
+import 'enterprise_routes.dart';
 
 Handler buildApiHandler(AppContext ctx) {
   final r = Router();
@@ -29,6 +30,10 @@ Handler buildApiHandler(AppContext ctx) {
   r.get('/ws', webSocketHandler((webSocket, _) {
     ctx.hub.register(webSocket);
   }));
+
+  // Mount enterprise routes before parameterized <id> routes so static paths like
+  // /api/customers/history and /api/orders/preview-recipe always match first.
+  registerEnterpriseRoutes(r, ctx);
 
   // ==================== CUSTOMER QR MENU & PUBLIC ORDERING: TURNED OFF ====================
   // Customer-facing menus and self-ordering are disabled for this deployment.
@@ -50,6 +55,8 @@ Handler buildApiHandler(AppContext ctx) {
     final body = await readJsonBody(req);
     final login = (body['username'] ?? body['email'] ?? '').toString().trim();
     final password = (body['password'] ?? '').toString();
+    final deviceInfo = (body['device_info'] ?? req.headers['user-agent'] ?? '').toString();
+    final ipAddr = req.headers['x-forwarded-for'] ?? req.headers['x-real-ip'] ?? 'local';
     if (login.isEmpty || password.isEmpty) {
       throw const ApiException(400, 'Username/email and password are required.');
     }
@@ -57,7 +64,20 @@ Handler buildApiHandler(AppContext ctx) {
       'SELECT * FROM users WHERE (LOWER(username) = LOWER(@l) OR LOWER(email) = LOWER(@l))',
       params: {'l': login},
     );
-    if (userRow == null || !ctx.security.verifySecret(password, userRow['password_hash'] as String?)) {
+
+    // Always run verifySecret (even if userRow is null) to prevent password timing side-channels!
+    final validSecret = ctx.security.verifySecret(password, userRow?['password_hash'] as String?);
+    if (userRow == null || !validSecret) {
+      await ctx.security.recordLoginEvent(
+        db: ctx.db,
+        businessId: userRow == null ? null : asInt(userRow['business_id']),
+        branchId: userRow?['branch_id'] == null ? null : asInt(userRow!['branch_id']),
+        userId: userRow == null ? null : asInt(userRow['id']),
+        usernameAttempted: login,
+        eventType: 'login_failed',
+        ipAddress: ipAddr,
+        deviceInfo: deviceInfo,
+      );
       throw const ApiException(401, 'Invalid username or password.');
     }
     final loginRole = StaffRole.fromCode(userRow['role'] as String);
@@ -68,6 +88,24 @@ Handler buildApiHandler(AppContext ctx) {
       );
     }
     final authUser = ctx.security.userFromRow(userRow)!;
+    final logEv = await ctx.security.recordLoginEvent(
+      db: ctx.db,
+      businessId: authUser.businessId,
+      branchId: authUser.branchId,
+      userId: authUser.id,
+      usernameAttempted: authUser.username,
+      eventType: 'login_success',
+      ipAddress: ipAddr,
+      deviceInfo: deviceInfo,
+    );
+    if (logEv['is_suspicious'] == true) {
+      ctx.hub.broadcast('security.incident', {
+        'severity': 'high',
+        'title': 'Frequent Repeated Logins (${authUser.username})',
+        'actor_username': authUser.username,
+      });
+    }
+
     final token = ctx.security.issueToken(authUser);
     final branchesFuture = ctx.db.queryMaps(
       'SELECT id, code, name, city, tax_rate, kpra_enabled, kpra_route_mode, kpra_pos_id, kpra_ntn, is_active FROM branches WHERE business_id = @bid ORDER BY id',
@@ -79,6 +117,7 @@ Handler buildApiHandler(AppContext ctx) {
       'user': authUser.toJson(),
       'branches': await branchesFuture,
       'registers': await registersFuture,
+      'login_suspicious': logEv['is_suspicious'] == true,
     });
   });
 
@@ -95,8 +134,17 @@ Handler buildApiHandler(AppContext ctx) {
   // ==================== SETTINGS, BRANCHES & PRINTERS ====================
   r.get('/api/settings/business', (Request req) async {
     final user = authenticate(req, ctx.security);
-    final biz = await ctx.db.queryOne('SELECT * FROM businesses WHERE id = @id',
-        params: {'id': user.businessId});
+    final biz = await ctx.db.queryOne(
+      '''
+      SELECT id, name, legal_name, ntn, strn, phone, email, currency_code, timezone,
+             default_tax_rate, loyalty_earn_pkr_per_point, loyalty_redeem_pkr_per_point,
+             receipt_header, receipt_footer, high_value_bill_threshold_paisa,
+             (sensitive_access_pin_hash IS NOT NULL AND sensitive_access_pin_hash <> '') AS sensitive_pin_configured,
+             max_logins_per_hour_alert, auto_screenshot_on_suspicious, created_at, updated_at
+      FROM businesses WHERE id = @id
+      ''',
+      params: {'id': user.businessId},
+    );
     final branches = await ctx.db.queryMaps(
       '''
       SELECT id, business_id, code, name, address, city, phone, tax_rate,
@@ -115,6 +163,8 @@ Handler buildApiHandler(AppContext ctx) {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.settingsManage);
     final body = await readJsonBody(req);
+    final rawSensitivePin = (body['sensitive_access_pin'] as String? ?? '').trim();
+    final sensitivePinHash = rawSensitivePin.isNotEmpty ? ctx.security.hashSecret(rawSensitivePin) : null;
     final updated = await ctx.db.queryOne(
       '''
       UPDATE businesses
@@ -129,8 +179,17 @@ Handler buildApiHandler(AppContext ctx) {
           loyalty_redeem_pkr_per_point = COALESCE(@lredeem, loyalty_redeem_pkr_per_point),
           receipt_header = COALESCE(@rh, receipt_header),
           receipt_footer = COALESCE(@rf, receipt_footer),
+          high_value_bill_threshold_paisa = COALESCE(@hv, high_value_bill_threshold_paisa),
+          sensitive_access_pin_hash = COALESCE(@spin, sensitive_access_pin_hash),
+          max_logins_per_hour_alert = COALESCE(@maxl, max_logins_per_hour_alert),
+          auto_screenshot_on_suspicious = COALESCE(@autoshot, auto_screenshot_on_suspicious),
           updated_at = NOW()
-      WHERE id = @id RETURNING *
+      WHERE id = @id
+      RETURNING id, name, legal_name, ntn, strn, phone, email, currency_code, timezone,
+                default_tax_rate, loyalty_earn_pkr_per_point, loyalty_redeem_pkr_per_point,
+                receipt_header, receipt_footer, high_value_bill_threshold_paisa,
+                (sensitive_access_pin_hash IS NOT NULL AND sensitive_access_pin_hash <> '') AS sensitive_pin_configured,
+                max_logins_per_hour_alert, auto_screenshot_on_suspicious
       ''',
       params: {
         'id': user.businessId,
@@ -145,6 +204,10 @@ Handler buildApiHandler(AppContext ctx) {
         'lredeem': body['loyalty_redeem_pkr_per_point'],
         'rh': body['receipt_header'],
         'rf': body['receipt_footer'],
+        'hv': body['high_value_bill_threshold_paisa'],
+        'spin': sensitivePinHash,
+        'maxl': body['max_logins_per_hour_alert'],
+        'autoshot': body['auto_screenshot_on_suspicious'],
       },
     );
     ctx.hub.broadcast('settings.updated', {'type': 'business'});
@@ -798,11 +861,14 @@ Handler buildApiHandler(AppContext ctx) {
       orderSource: b['order_source'] as String? ?? (user.role == StaffRole.waiter ? 'waiter_app' : 'counter'),
       tableId: b['table_id'] == null ? null : asInt(b['table_id']),
       guestCount: asInt(b['guest_count'], 1),
+      waiterUserId: b['waiter_user_id'] == null ? null : asInt(b['waiter_user_id']),
+      serverNo: b['server_no'] as String? ?? '',
       customerId: b['customer_id'] == null ? null : asInt(b['customer_id']),
       customerName: b['customer_name'] as String? ?? '',
       customerPhone: b['customer_phone'] as String? ?? '',
       deliveryAddress: b['delivery_address'] as String? ?? '',
       notes: b['notes'] as String? ?? '',
+      punchComment: b['punch_comment'] as String? ?? '',
       items: (b['items'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
       promoCode: b['promo_code'] as String?,
       discountPaisa: asInt(b['discount_paisa']),
@@ -827,6 +893,7 @@ Handler buildApiHandler(AppContext ctx) {
     final order = await ctx.pos.addItemsToOrder(
       orderId: int.parse(id),
       items: (b['items'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>(),
+      punchComment: b['punch_comment'] as String? ?? '',
       actor: user,
     );
     return jsonOk({'order': order});
@@ -1525,6 +1592,10 @@ Handler buildApiHandler(AppContext ctx) {
       isInbound: b['is_inbound'] == true,
       department: b['department'] as String? ?? '',
       notes: b['notes'] as String? ?? '',
+      wasteSource: b['waste_source'] as String? ?? '',
+      supplierId: b['supplier_id'] == null ? null : asInt(b['supplier_id']),
+      rawQuantity: b['raw_quantity'] == null ? null : asDouble(b['raw_quantity']),
+      readyQuantity: b['ready_quantity'] == null ? null : asDouble(b['ready_quantity']),
       actor: user,
     );
     ctx.hub.broadcast('inventory.updated', {'ingredient_id': asInt(b['ingredient_id'])});
@@ -2079,7 +2150,7 @@ Handler buildApiHandler(AppContext ctx) {
         'bid': user.businessId,
         'brid': b['branch_id'] == null ? user.branchId : asInt(b['branch_id']),
         'usr': (b['username'] as String).trim().toLowerCase(),
-        'email': (b['email'] as String).trim().toLowerCase(),
+        'email': (b['email'] as String? ?? '').trim().toLowerCase(),
         'fn': (b['full_name'] as String).trim(),
         'phone': b['phone'] ?? '',
         'role': role.code,
@@ -2274,23 +2345,47 @@ Handler buildApiHandler(AppContext ctx) {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.attendanceSelf);
     final b = await readJsonBody(req);
-    final existing = await ctx.db.queryOne(
-      "SELECT * FROM staff_attendance WHERE user_id = @uid AND status = 'clocked_in' ORDER BY id DESC LIMIT 1",
-      params: {'uid': user.id},
-    );
-    if (existing != null) return jsonOk({'attendance': existing});
-    final row = await ctx.db.queryOne(
-      '''
-      INSERT INTO staff_attendance (branch_id, user_id, business_date, notes)
-      VALUES (@bid, @uid, CAST(@bdate AS DATE), @notes) RETURNING *
-      ''',
-      params: {
-        'bid': asInt(b['branch_id'], user.branchId ?? 1),
-        'uid': user.id,
-        'bdate': PktTime.formatDate(DateTime.now()),
-        'notes': b['notes'] ?? '',
-      },
-    );
+    final row = await ctx.db.runTx((tx) async {
+      final existing = await ctx.db.queryOne(
+        "SELECT * FROM staff_attendance WHERE user_id = @uid AND status = 'clocked_in' FOR UPDATE",
+        params: {'uid': user.id},
+        session: tx,
+      );
+      if (existing != null) return existing;
+
+      final sched = await ctx.db.queryOne(
+        "SELECT start_time FROM staff_scheduled_shifts WHERE user_id = @uid AND shift_date = (NOW() AT TIME ZONE 'Asia/Karachi')::DATE ORDER BY id ASC LIMIT 1",
+        params: {'uid': user.id},
+        session: tx,
+      );
+      final schedStart = (sched?['start_time'] as String?) ?? '';
+      var lateMinutes = 0;
+      if (schedStart.contains(':')) {
+        final parts = schedStart.split(':');
+        final nowPkt = PktTime.nowPktWall();
+        final diff = (nowPkt.hour * 60 + nowPkt.minute) - ((int.tryParse(parts[0]) ?? 0) * 60 + (int.tryParse(parts[1]) ?? 0));
+        if (diff > 0) lateMinutes = diff;
+      }
+
+      return ctx.db.queryOne(
+        '''
+        INSERT INTO staff_attendance (
+          branch_id, user_id, business_date, verification_method, scheduled_start_time, late_minutes, notes
+        ) VALUES (
+          @bid, @uid, (NOW() AT TIME ZONE 'Asia/Karachi')::DATE, @vm, @sst, @late, @notes
+        ) RETURNING *
+        ''',
+        params: {
+          'bid': asInt(b['branch_id'], user.branchId ?? 1),
+          'uid': user.id,
+          'vm': (b['verification_method'] as String? ?? 'pin'),
+          'sst': schedStart,
+          'late': lateMinutes,
+          'notes': b['notes'] ?? '',
+        },
+        session: tx,
+      );
+    });
     ctx.hub.broadcast('staff.updated', {'attendance_user_id': user.id});
     return jsonOk({'attendance': row}, statusCode: 201);
   });
@@ -2298,21 +2393,25 @@ Handler buildApiHandler(AppContext ctx) {
   r.post('/api/attendance/clock-out', (Request req) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.attendanceSelf);
-    final open = await ctx.db.queryOne(
-      "SELECT * FROM staff_attendance WHERE user_id = @uid AND status = 'clocked_in' ORDER BY id DESC LIMIT 1",
-      params: {'uid': user.id},
-    );
-    if (open == null) throw const ApiException(400, 'You are not currently clocked in.');
-    final updated = await ctx.db.queryOne(
-      '''
-      UPDATE staff_attendance
-      SET clock_out_at = NOW(),
-          worked_minutes = GREATEST(1, EXTRACT(EPOCH FROM (NOW() - clock_in_at))::INTEGER / 60),
-          status = 'clocked_out'
-      WHERE id = @id RETURNING *
-      ''',
-      params: {'id': asInt(open['id'])},
-    );
+    final updated = await ctx.db.runTx((tx) async {
+      final open = await ctx.db.queryOne(
+        "SELECT * FROM staff_attendance WHERE user_id = @uid AND status = 'clocked_in' FOR UPDATE",
+        params: {'uid': user.id},
+        session: tx,
+      );
+      if (open == null) throw const ApiException(400, 'You are not currently clocked in.');
+      return ctx.db.queryOne(
+        '''
+        UPDATE staff_attendance
+        SET clock_out_at = NOW(),
+            worked_minutes = GREATEST(1, ROUND(EXTRACT(EPOCH FROM (NOW() - clock_in_at)) / 60.0)::INTEGER),
+            status = 'clocked_out'
+        WHERE id = @id AND status = 'clocked_in' RETURNING *
+        ''',
+        params: {'id': asInt(open['id'])},
+        session: tx,
+      );
+    });
     ctx.hub.broadcast('staff.updated', {'attendance_user_id': user.id});
     return jsonOk({'attendance': updated});
   });
@@ -2680,7 +2779,7 @@ Middleware _authMiddleware(AppContext ctx) {
       if (header.startsWith('Bearer ') && req.url.path != 'api/auth/login') {
         final tokenUser = ctx.security.verifyToken(header.substring(7).trim());
         final row = await ctx.db.queryOne(
-          'SELECT id, business_id, branch_id, username, full_name, role, permissions, is_active FROM users WHERE id = @id',
+          'SELECT id, business_id, branch_id, username, full_name, server_code, role, permissions, is_active FROM users WHERE id = @id',
           params: {'id': tokenUser.id},
         );
         if (row == null || row['is_active'] != true || !StaffRole.fromCode(row['role'] as String).isActiveRole) {

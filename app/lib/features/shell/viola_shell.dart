@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../../core/format/labels.dart';
+import '../../core/security/security_capture.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../accounting/accounting_screen.dart';
+import '../enterprise/operations_hub_screen.dart';
+import '../enterprise/stock_intelligence_screen.dart';
 import '../inventory/inventory_screen.dart';
 import '../kitchen/kitchen_screen.dart';
 import '../kpra/kpra_screen.dart';
@@ -12,6 +15,7 @@ import '../menu/menu_screen.dart';
 import '../overview/overview_screen.dart';
 import '../pos/pos_screen.dart';
 import '../reports/reports_screen.dart';
+import '../security/security_center_screen.dart';
 import '../settings/settings_screen.dart';
 import '../staff_loyalty/staff_loyalty_screen.dart';
 import '../suppliers/suppliers_screen.dart';
@@ -50,10 +54,13 @@ const _screenIds = [
   'kitchen',
   'customers',
   'stock',
+  'stock_intel',
   'suppliers',
   'accounts',
   'kpra',
   'reports',
+  'operations',
+  'security',
   'settings',
 ];
 
@@ -62,6 +69,9 @@ const _screenAliases = {
   'accounting': 'accounts',
   'staff_loyalty': 'customers',
   'purchasing': 'suppliers',
+  'compare': 'operations',
+  'safe': 'operations',
+  'smart_import': 'stock_intel',
 };
 
 final List<_Group> _groups = [
@@ -80,7 +90,9 @@ final List<_Group> _groups = [
         (s) => s.hasPerm(Permissions.customersManage) || s.hasPerm(Permissions.staffView) || s.hasPerm(Permissions.attendanceSelf)),
   ]),
   _Group('Stock', Icons.inventory_2_outlined, [
-    _Dest('stock', 'stock', 'Stock', Icons.inventory_2_outlined, (s) => s.hasPerm(Permissions.inventoryView)),
+    _Dest('stock', 'stock', 'Stock & recipes', Icons.inventory_2_outlined, (s) => s.hasPerm(Permissions.inventoryView)),
+    _Dest('stock_intel', 'stock_intel', 'Wastage, Recon & AI Import', Icons.auto_fix_high_outlined,
+        (s) => s.hasPerm(Permissions.inventoryView) || s.hasPerm(Permissions.purchasesPost)),
   ]),
   _Group('Purchasing', Icons.local_shipping_outlined, [
     _Dest('suppliers:suppliers', 'suppliers', 'Suppliers', Icons.local_shipping_outlined,
@@ -97,8 +109,11 @@ final List<_Group> _groups = [
   _Group('Reports', Icons.assessment_outlined, [
     _Dest('reports', 'reports', 'Reports', Icons.assessment_outlined,
         (s) => s.hasPerm(Permissions.reportsSales) || s.hasPerm(Permissions.reportsInventory)),
+    _Dest('operations', 'operations', 'Compare, Forecast & Safe', Icons.compare_arrows_rounded,
+        (s) => s.hasPerm(Permissions.reportsSales) || s.hasPerm(Permissions.accountingView) || s.hasPerm(Permissions.posOperate)),
   ]),
-  _Group('Settings', Icons.settings_outlined, [
+  _Group('Security & Settings', Icons.settings_outlined, [
+    _Dest('security', 'security', 'Security & Anti-Theft', Icons.shield_outlined, (s) => s.hasPerm(Permissions.securityView)),
     _Dest('settings', 'settings', 'Settings', Icons.settings_outlined, (_) => true),
   ]),
 ];
@@ -256,6 +271,8 @@ class _ViolaShellState extends State<ViolaShell> {
         return StaffLoyaltyScreen(state: s);
       case 'stock':
         return InventoryScreen(state: s);
+      case 'stock_intel':
+        return StockIntelligenceScreen(state: s);
       case 'suppliers':
         return SuppliersScreen(
           state: s,
@@ -268,6 +285,10 @@ class _ViolaShellState extends State<ViolaShell> {
         return KpraScreen(state: s);
       case 'reports':
         return ReportsScreen(state: s);
+      case 'operations':
+        return OperationsHubScreen(state: s);
+      case 'security':
+        return SecurityCenterScreen(state: s);
       default:
         return SettingsScreen(state: s);
     }
@@ -329,7 +350,10 @@ class _ViolaShellState extends State<ViolaShell> {
   @override
   Widget build(BuildContext context) {
     final wide = MediaQuery.of(context).size.width >= 960;
-    return wide ? _buildWide(context) : _buildPhone(context);
+    return RepaintBoundary(
+      key: SecurityCaptureService.instance.captureKey,
+      child: wide ? _buildWide(context) : _buildPhone(context),
+    );
   }
 
   // ------------------------------------------------------------------ Desktop

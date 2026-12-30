@@ -5,6 +5,7 @@ import '../../core/format/labels.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/period_comparison_panel.dart';
 import '../inventory/section_layout.dart';
 import '../tables/screen_controls.dart' show showViolaForm;
 
@@ -214,6 +215,106 @@ class _AccountingScreenState extends State<AccountingScreen> {
         setState(() => _section = 'expenses');
         showToast(context, 'Expense recorded.');
       }
+      _load(silent: true);
+    }
+  }
+
+  Future<void> _editExpense(Map<String, dynamic> e) async {
+    final payeeCtrl = TextEditingController(text: (e['payee'] ?? '').toString());
+    final descCtrl = TextEditingController(text: (e['description'] ?? '').toString());
+    final dateCtrl = TextEditingController(text: (e['expense_date'] ?? '').toString().split('T').first);
+    final amtCtrl = TextEditingController(text: (toInt(e['amount_paisa']) / 100.0).toStringAsFixed(0));
+    final reasonCtrl = TextEditingController();
+    final expAccs = _accounts
+        .where((a) => a['account_type'] == 'expense' && a['sub_type'] != 'cogs' && a['is_active'] != false)
+        .toList();
+    final payAccs = _accounts
+        .where((a) => (a['sub_type'] == 'cash' || a['sub_type'] == 'bank') && a['is_active'] != false)
+        .toList();
+    var expAccId = toInt(e['expense_account_id'], expAccs.isNotEmpty ? toInt(expAccs.first['id']) : 0);
+    var payAccId = toInt(e['payment_account_id'], payAccs.isNotEmpty ? toInt(payAccs.first['id']) : 0);
+
+    final ok = await showViolaForm(
+      context,
+      title: 'Edit expense ${e['voucher_number']}',
+      subtitle: 'Re-posts the accounting entry cleanly and logs an audit trail.',
+      confirmLabel: 'Save changes',
+      builder: (_, refresh, submit) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (expAccs.any((a) => toInt(a['id']) == expAccId)) ...[
+            DropdownButtonFormField<int>(
+              initialValue: expAccId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Expense account'),
+              items: [
+                for (final a in expAccs)
+                  DropdownMenuItem(value: toInt(a['id']), child: Text('${a['code']} - ${a['name']}', overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (v) {
+                if (v != null) expAccId = v;
+                refresh();
+              },
+            ),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
+          if (payAccs.any((a) => toInt(a['id']) == payAccId)) ...[
+            DropdownButtonFormField<int>(
+              initialValue: payAccId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Paid from'),
+              items: [
+                for (final a in payAccs)
+                  DropdownMenuItem(value: toInt(a['id']), child: Text('${a['code']} - ${a['name']}', overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (v) {
+                if (v != null) payAccId = v;
+                refresh();
+              },
+            ),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
+          TextField(
+            controller: amtCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'Amount (PKR)', prefixText: 'PKR '),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Expense date (YYYY-MM-DD)')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description')),
+          const SizedBox(height: ViolaSpace.s12),
+          TextField(
+            controller: reasonCtrl,
+            onSubmitted: (_) => submit(),
+            decoration: const InputDecoration(labelText: 'Reason for edit (audit log)', hintText: 'e.g. Fixed bill amount typo'),
+          ),
+        ],
+      ),
+      onSubmit: () async {
+        final paisa = Money.parse(amtCtrl.text.trim().isEmpty ? '0' : amtCtrl.text.trim()).paisa;
+        if (paisa <= 0) return 'Enter an amount greater than 0.';
+        await widget.state.api.put('/api/accounting/expenses/${e['id']}', {
+          'expense_date': dateCtrl.text.trim(),
+          'expense_account_id': expAccId,
+          'payment_account_id': payAccId,
+          'amount_paisa': paisa,
+          'payee': payeeCtrl.text.trim(),
+          'description': descCtrl.text.trim(),
+          'reason': reasonCtrl.text.trim().isEmpty ? 'Manual expense correction' : reasonCtrl.text.trim(),
+        });
+        return null;
+      },
+    );
+    payeeCtrl.dispose();
+    descCtrl.dispose();
+    dateCtrl.dispose();
+    amtCtrl.dispose();
+    reasonCtrl.dispose();
+    if (ok && mounted) {
+      showToast(context, 'Expense updated and ledger synced.');
       _load(silent: true);
     }
   }
@@ -540,6 +641,12 @@ class _AccountingScreenState extends State<AccountingScreen> {
             ],
           ),
         const SizedBox(height: ViolaSpace.s12),
+        PeriodComparisonPanel(
+          state: widget.state,
+          focusSection: 'pnl',
+          compact: true,
+        ),
+        const SizedBox(height: ViolaSpace.s12),
         ViolaPanel(
           title: 'Summary',
           child: Column(
@@ -624,7 +731,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
                     Expanded(flex: 3, child: _hdr('Expense account')),
                     Expanded(flex: 3, child: _hdr('Paid from')),
                     Expanded(flex: 2, child: _hdr('Amount', right: true)),
-                    if (widget.state.hasPerm(Permissions.accountingReverse)) const SizedBox(width: 48),
+                    if (_canPost || _canReverse) const SizedBox(width: 84),
                   ],
                 ),
           rows: [
@@ -659,13 +766,25 @@ class _AccountingScreenState extends State<AccountingScreen> {
         Expanded(flex: 3, child: Text(e['expense_account_name'].toString(), style: ViolaType.body14)),
         Expanded(flex: 3, child: Text(e['payment_account_name'].toString(), style: ViolaType.body14)),
         Expanded(flex: 2, child: Text(formatPkr(e['amount_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
-        if (widget.state.hasPerm(Permissions.accountingReverse))
+        if (_canPost || _canReverse)
           SizedBox(
-            width: 48,
-            child: IconButton(
-              tooltip: 'Delete expense',
-              onPressed: () => _deleteExpense(e),
-              icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+            width: 84,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (_canPost)
+                  IconButton(
+                    tooltip: 'Edit expense',
+                    onPressed: () => _editExpense(e),
+                    icon: const Icon(Icons.edit_outlined, size: 18, color: ViolaColors.primary),
+                  ),
+                if (_canReverse)
+                  IconButton(
+                    tooltip: 'Delete expense',
+                    onPressed: () => _deleteExpense(e),
+                    icon: const Icon(Icons.delete_outline, size: 18, color: ViolaColors.danger),
+                  ),
+              ],
             ),
           ),
       ],
@@ -674,7 +793,6 @@ class _AccountingScreenState extends State<AccountingScreen> {
 
   Widget _expensePhone(Map<String, dynamic> e) {
     final payee = (e['payee'] ?? '').toString();
-    final canDelete = widget.state.hasPerm(Permissions.accountingReverse);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -699,7 +817,13 @@ class _AccountingScreenState extends State<AccountingScreen> {
                 style: ViolaType.caption12,
               ),
             ),
-            if (canDelete)
+            if (_canPost)
+              IconButton(
+                tooltip: 'Edit expense',
+                onPressed: () => _editExpense(e),
+                icon: const Icon(Icons.edit_outlined, size: 18, color: ViolaColors.primary),
+              ),
+            if (_canReverse)
               IconButton(
                 tooltip: 'Delete expense',
                 onPressed: () => _deleteExpense(e),

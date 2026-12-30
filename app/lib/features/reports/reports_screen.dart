@@ -8,6 +8,7 @@ import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/charts.dart';
 import '../../core/widgets/common_widgets.dart';
 import '../../core/widgets/date_range_bar.dart';
+import '../../core/widgets/period_comparison_panel.dart';
 import 'bills_list.dart';
 
 class _Report {
@@ -255,6 +256,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
           if (phone) header,
           if (phone) controls,
           if (_loading) const Padding(padding: EdgeInsets.only(bottom: ViolaSpace.s8), child: LinearProgressIndicator()),
+          Padding(
+            padding: phone ? EdgeInsets.symmetric(horizontal: gutter) : EdgeInsets.zero,
+            child: PeriodComparisonPanel(
+              state: s,
+              focusSection: _section == 'cost' ? 'waste' : 'sales',
+              compact: true,
+            ),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
           if (phone) Padding(padding: EdgeInsets.symmetric(horizontal: gutter), child: body) else body,
         ],
       );

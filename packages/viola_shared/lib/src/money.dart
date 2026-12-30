@@ -44,12 +44,13 @@ class Money implements Comparable<Money> {
   Money multiplyInt(int qty) => Money(paisa * qty);
 
   /// Multiplies by a percentage (e.g. tax rate 16.0 => 16%) using half-up integer rounding.
+  /// Uses BigInt so multi-lac / crore totals never overflow even on JS 53-bit targets.
   Money percent(num ratePercent) {
     final basisPoints = (ratePercent * 100).round(); // 16.0% -> 1600 bp
-    final numerator = paisa * basisPoints;
+    final numerator = BigInt.from(paisa) * BigInt.from(basisPoints);
     final absNum = numerator.abs();
-    final rounded = (absNum + 5000) ~/ 10000;
-    return Money(numerator < 0 ? -rounded : rounded);
+    final rounded = ((absNum + BigInt.from(5000)) ~/ BigInt.from(10000)).toInt();
+    return Money(numerator.isNegative ? -rounded : rounded);
   }
 
   /// Splits this Money evenly across [parts] ways, distributing any remainder paisa
