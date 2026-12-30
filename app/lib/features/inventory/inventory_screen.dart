@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
+import '../../core/files/save_file.dart';
 import '../../core/format/labels.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
@@ -919,14 +920,8 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Future<void> _downloadRecipesTemplate() async {
     try {
       final bytes = await widget.state.api.getBytes('/api/templates/recipes');
-      final saved = await FilePicker.platform.saveFile(
-        dialogTitle: 'Save recipe template',
-        fileName: 'viola_cafe_recipes_template.xlsx',
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
-        bytes: bytes,
-      );
-      if (mounted && saved != null) showToast(context, 'Template saved.');
+      final saved = await saveBytesAs('viola_cafe_recipes_template.xlsx', bytes);
+      if (mounted && saved != null) showToast(context, saved);
     } catch (e) {
       if (mounted) showToast(context, 'Could not download the template. $e', isError: true);
     }

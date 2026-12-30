@@ -1,9 +1,9 @@
 import 'dart:convert';
-import 'dart:io' show File;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
+import '../../core/files/save_file.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
@@ -387,21 +387,10 @@ class ImportFlowPanelState extends State<ImportFlowPanel> {
     });
     try {
       final bytes = await state.api.getBytes('/api/templates/$type');
-      final path = await FilePicker.platform.saveFile(
-        dialogTitle: 'Save the Excel template',
-        fileName: fileName,
-        bytes: bytes,
-        type: FileType.custom,
-        allowedExtensions: ['xlsx'],
-      );
+      final saved = await saveBytesAs(fileName, bytes);
       String? note;
-      if (kIsWeb) {
-        note = 'Template downloaded as $fileName. Check your browser downloads.';
-      } else if (path != null) {
-        // Desktop pickers return the chosen path; make sure the bytes are really there.
-        final f = File(path);
-        if (!await f.exists() || await f.length() == 0) await f.writeAsBytes(bytes);
-        note = 'Template saved to $path';
+      if (saved != null) {
+        note = kIsWeb ? 'Template downloaded as $fileName. Check your browser downloads.' : saved;
       }
       if (!mounted) return;
       setState(() {

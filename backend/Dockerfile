@@ -15,6 +15,7 @@ ENV TZ=Asia/Karachi
 WORKDIR /app
 COPY --from=build /app/viola_cafe_server /app/viola_cafe_server
 COPY backend/migrations /app/migrations
+COPY backend/public /app/public
 
 EXPOSE 8080
 ENTRYPOINT ["/app/viola_cafe_server"]

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:viola_shared/viola_shared.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -34,10 +34,16 @@ class ViolaAppState extends ChangeNotifier {
   int realtimeTick = 0;
   String? lastRealtimeEvent;
 
-  static const defaultServerUrl = String.fromEnvironment(
-    'VIOLA_API_URL',
-    defaultValue: 'http://localhost:8080',
-  );
+  static String get defaultServerUrl {
+    const envUrl = String.fromEnvironment('VIOLA_API_URL');
+    if (envUrl.isNotEmpty) return envUrl;
+    if (kIsWeb && Uri.base.scheme.startsWith('http') && Uri.base.host.isNotEmpty) {
+      if (Uri.base.host != 'localhost' && Uri.base.host != '127.0.0.1') {
+        return Uri.base.origin;
+      }
+    }
+    return 'http://localhost:8080';
+  }
 
   static const _serverUrlKey = 'viola_cafe_server_url_v1';
   static const _tokenKey = 'viola_cafe_jwt_token_v1';

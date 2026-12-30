@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_cors_headers/shelf_cors_headers.dart';
 import 'package:shelf_router/shelf_router.dart';
+import 'package:shelf_static/shelf_static.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:viola_shared/viola_shared.dart';
 import '../auth/security.dart';
@@ -2759,12 +2760,57 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk(res);
   });
 
+  final webDir = Directory('public').existsSync()
+      ? 'public'
+      : (Directory('backend/public').existsSync() ? 'backend/public' : null);
+  final Handler? staticHandler = webDir != null
+      ? createStaticHandler(webDir, defaultDocument: 'index.html')
+      : null;
+
+  Future<Response> rootHandler(Request req) async {
+    final path = req.url.path;
+    final isBackendRoute = path == 'health' ||
+        path == 'ws' ||
+        path == 'api' ||
+        path.startsWith('api/') ||
+        path == 'qr' ||
+        path.startsWith('qr/');
+    if (isBackendRoute || staticHandler == null || (req.method != 'GET' && req.method != 'HEAD')) {
+      return r.call(req);
+    }
+
+    final res = await staticHandler(req);
+    if (res.statusCode != 404) {
+      if (path.isEmpty ||
+          path == 'index.html' ||
+          path == 'flutter_bootstrap.js' ||
+          path == 'flutter_service_worker.js') {
+        return res.change(headers: {'cache-control': 'no-cache, must-revalidate'});
+      }
+      return res;
+    }
+
+    if (!path.contains('.')) {
+      final indexFile = File('$webDir/index.html');
+      if (indexFile.existsSync()) {
+        return Response.ok(
+          indexFile.openRead(),
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-cache, must-revalidate',
+          },
+        );
+      }
+    }
+    return res;
+  }
+
   // Global error handling & CORS middleware
   final pipeline = const Pipeline()
       .addMiddleware(corsHeaders())
       .addMiddleware(_errorMiddleware())
       .addMiddleware(_authMiddleware(ctx))
-      .addHandler(r.call);
+      .addHandler(rootHandler);
 
   return pipeline;
 }
