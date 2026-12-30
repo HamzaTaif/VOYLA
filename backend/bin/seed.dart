@@ -45,7 +45,7 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
         kpra_enabled, kpra_route_mode, kpra_ntn, kpra_pos_id, kpra_api_key,
         kpra_utility_url, kpra_direct_url, kpra_credit_note_url
       ) VALUES (
-        @bid, 'PSH-MAIN', 'Viola Cafe University Town', 'Plot 14, Jamrud Road, University Town', 'Peshawar',
+        @bid, 'PSH-MAIN', 'Viola Cafe HBK Arena', 'HBK Arena, Peshawar', 'Peshawar',
         '091-5701122', 16.00,
         TRUE, @kmode, 'K123456', 'K123456', 'KPRA@123a',
         @kutil, @kdir, @kcn
@@ -106,8 +106,8 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
 
     // 4. Staff users: this deployment has exactly two active roles, Owner and Manager.
     final staffList = <(String, String, String, String, String, String, String?, int)>[
-      ('owner', 'owner@violacafe.pk', 'Hamza Khan (Owner)', '0300-1111001', 'owner', 'owner123', '1111', 0),
-      ('manager', 'manager@violacafe.pk', 'Bilal Afridi (Manager)', '0300-1111002', 'manager', 'manager123', '2222', 85000),
+      ('owner', 'owner@violacafe.pk', 'Owner', '0300-1111001', 'owner', 'owner123', '1111', 0),
+      ('manager', 'manager@violacafe.pk', 'Manager', '0300-1111002', 'manager', 'manager123', '2222', 85000),
     ];
 
     for (final s in staffList) {
