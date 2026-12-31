@@ -147,6 +147,9 @@ class PosService {
           final variant = await db.queryOne('SELECT * FROM menu_variants WHERE id = @id',
               params: {'id': variantId}, session: tx);
           if (variant != null) {
+            if (variant['is_sold_out'] == true && !isOfflineOrigin) {
+              throw ApiException(400, '"${menuItem['name']} (${variant['name']})" is currently sold out.');
+            }
             unitPrice += asInt(variant['price_delta_paisa']);
             variantName = variant['name'] as String;
           }
@@ -421,6 +424,9 @@ class PosService {
           final v = await db.queryOne('SELECT * FROM menu_variants WHERE id = @id',
               params: {'id': variantId}, session: tx);
           if (v != null) {
+            if (v['is_sold_out'] == true) {
+              throw ApiException(400, '"${menuItem['name']} (${v['name']})" is sold out.');
+            }
             unitPrice += asInt(v['price_delta_paisa']);
             variantName = v['name'] as String;
           }
@@ -479,6 +485,18 @@ class PosService {
       }
 
       await _recalculateOrderTotals(orderId, tx);
+
+      await security.logAudit(
+        db: db,
+        branchId: asInt(order['branch_id']),
+        actorUserId: actor.id,
+        action: 'order.punch_more',
+        entityType: 'order',
+        entityId: orderId.toString(),
+        reason: punchComment.trim().isEmpty ? 'Punched ${items.length} additional item line(s)' : punchComment.trim(),
+        after: {'order_number': order['order_number'], 'added_lines': items.length},
+        session: tx,
+      );
     });
 
     final updated = await getOrderById(orderId);

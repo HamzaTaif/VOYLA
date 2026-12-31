@@ -73,6 +73,10 @@ class DraftTicket {
   int redeemLoyaltyPoints = 0;
   final List<CartLine> lines = [];
 
+  // Optional: when punching additional items onto an already-open order/table
+  int? appendToOrderId;
+  String appendToOrderNumber = '';
+
   // A payment attempt keeps its key (and the order it created) so that pressing
   // Retry never creates a second order. Any change to the cart starts a new attempt.
   String? attemptKey;
@@ -81,6 +85,8 @@ class DraftTicket {
 
   DraftTicket({required this.label});
 
+  bool get isAppending => appendToOrderId != null;
+
   int get itemCount => lines.fold<int>(0, (s, l) => s + l.quantity);
 
   String get signature => [
@@ -88,6 +94,7 @@ class DraftTicket {
         orderType,
         orderSource,
         tableId,
+        appendToOrderId,
         guestCount,
         serverNo,
         punchComment,

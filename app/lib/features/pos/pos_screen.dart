@@ -33,6 +33,7 @@ class _PosScreenState extends State<PosScreen> {
 
   List<Map<String, dynamic>> _categories = [];
   List<Map<String, dynamic>> _items = [];
+  List<Map<String, dynamic>> _promotions = [];
   List<Map<String, dynamic>> _tables = [];
   List<Map<String, dynamic>> _customers = [];
   List<Map<String, dynamic>> _orders = [];
@@ -220,6 +221,7 @@ class _PosScreenState extends State<PosScreen> {
         .cast<Map<String, dynamic>>()
         .where((i) => i['is_active'] != false)
         .toList();
+    _promotions = (menu['promotions'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     _menuStale = stale;
   }
 
@@ -310,8 +312,23 @@ class _PosScreenState extends State<PosScreen> {
     return toDouble(br?['tax_rate'], 16.0);
   }
 
+  int get _promoDiscountPaisa {
+    final code = _ticket.promoCode.trim().toUpperCase();
+    if (code.isEmpty) return 0;
+    final promo = _promotions
+        .where((p) => (p['code'] ?? '').toString().toUpperCase() == code && p['is_active'] != false)
+        .firstOrNull;
+    if (promo == null || _subtotalPaisa < toInt(promo['min_order_paisa'])) return 0;
+    if (promo['discount_type'] == 'percent') {
+      final pct = toInt(promo['discount_value']) / 100.0;
+      return Money(_subtotalPaisa).percent(pct).paisa;
+    }
+    return toInt(promo['discount_value']);
+  }
+
   int get _loyaltyDiscountPaisa => _ticket.redeemLoyaltyPoints * 100;
-  int get _effectiveDiscount => (_ticket.discountPaisa + _loyaltyDiscountPaisa).clamp(0, _subtotalPaisa);
+  int get _effectiveDiscount =>
+      (_ticket.discountPaisa + _promoDiscountPaisa + _loyaltyDiscountPaisa).clamp(0, _subtotalPaisa);
   int get _taxPaisa => Money(_subtotalPaisa - _effectiveDiscount).percent(_taxRate).paisa;
   int get _totalPaisa => (_subtotalPaisa - _effectiveDiscount) + _taxPaisa;
 
@@ -696,6 +713,147 @@ class _PosScreenState extends State<PosScreen> {
     return t.attemptOrderId!;
   }
 
+  Future<void> _startPunchMore(Map<String, dynamic> order) async {
+    final oid = toInt(order['id']);
+    final ono = (order['order_number'] ?? '#$oid').toString();
+    setState(() {
+      _section = _Section.sell;
+      if (_ticket.lines.isNotEmpty || _ticket.isAppending) {
+        _ticketSeq++;
+        _tickets.add(DraftTicket(label: 'Add $ono'));
+        _activeTicketIdx = _tickets.length - 1;
+      }
+      _ticket.appendToOrderId = oid;
+      _ticket.appendToOrderNumber = ono;
+      _ticket.orderType = (order['order_type'] ?? 'dine_in').toString();
+      _ticket.tableId = order['table_id'] == null ? null : toInt(order['table_id']);
+      _ticket.tableLabel = (order['table_number'] ?? '').toString();
+      _ticket.serverNo = (order['server_no'] ?? '').toString();
+      _ticket.guestCount = toInt(order['guest_count'], 1);
+      _cartTick.value++;
+    });
+    if (!isPhoneWidth(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _searchFocus.requestFocus();
+      });
+    }
+    showToast(context, 'Punching extra items for $ono. Tap items then "Punch & KOT".');
+  }
+
+  Future<bool> _pickTableInline() async {
+    final t = _ticket;
+    if (_tables.isEmpty) {
+      showToast(context, 'No tables configured yet. Add tables on the Tables screen.', isError: true);
+      return false;
+    }
+    final picked = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: const Text('Select Dine-In Table'),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s8,
+              children: [
+                for (final tbl in _tables)
+                  Builder(builder: (_) {
+                    final tid = toInt(tbl['id']);
+                    final occupied = tbl['status'] == 'occupied' && tbl['current_order_id'] != null;
+                    final selected = t.tableId == tid;
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(ViolaRadius.md),
+                      onTap: () => Navigator.pop(dCtx, tbl),
+                      child: Container(
+                        width: 136,
+                        padding: const EdgeInsets.all(ViolaSpace.s12),
+                        decoration: BoxDecoration(
+                          color: selected
+                              ? ViolaColors.primaryTint
+                              : (occupied ? ViolaColors.warningBg : ViolaColors.surface),
+                          borderRadius: BorderRadius.circular(ViolaRadius.md),
+                          border: Border.all(
+                            color: selected
+                                ? ViolaColors.primary
+                                : (occupied ? ViolaColors.warningBorder : ViolaColors.border),
+                            width: selected ? 2 : 1,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Table ${tbl['table_number']}', style: ViolaType.body14Bold),
+                            Text(
+                              occupied ? 'Occupied (Tap to add)' : '${tbl['capacity'] ?? 4} seats • Free',
+                              style: ViolaType.caption12.copyWith(
+                                color: occupied ? ViolaColors.warning : ViolaColors.muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          if (t.tableId != null)
+            TextButton(
+              onPressed: () {
+                _mutate(() {
+                  t.tableId = null;
+                  t.tableLabel = '';
+                });
+                Navigator.pop(dCtx);
+              },
+              child: const Text('Clear table'),
+            ),
+          TextButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Cancel')),
+        ],
+      ),
+    );
+    if (picked == null || !mounted) return false;
+    final occupiedOrderId = picked['status'] == 'occupied' && picked['current_order_id'] != null
+        ? toInt(picked['current_order_id'])
+        : null;
+    if (occupiedOrderId != null && !t.isAppending) {
+      final existing = _orders.where((o) => toInt(o['id']) == occupiedOrderId).firstOrNull;
+      final ono = (existing?['order_number'] ?? 'Order #$occupiedOrderId').toString();
+      final append = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('Table ${picked['table_number']} already has $ono'),
+          content: const Text(
+            'Do you want to punch these items onto that existing open bill (recommended), or start a separate bill?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Separate bill')),
+            ElevatedButton(onPressed: () => Navigator.pop(c, true), child: const Text('Punch onto open bill')),
+          ],
+        ),
+      );
+      if (append == true) {
+        _mutate(() {
+          t.orderType = 'dine_in';
+          t.tableId = toInt(picked['id']);
+          t.tableLabel = picked['table_number'].toString();
+          t.appendToOrderId = occupiedOrderId;
+          t.appendToOrderNumber = ono;
+        });
+        return true;
+      }
+    }
+    _mutate(() {
+      t.orderType = 'dine_in';
+      t.tableId = toInt(picked['id']);
+      t.tableLabel = picked['table_number'].toString();
+    });
+    return true;
+  }
+
   Future<void> _holdOrSendToKitchen({required bool hold}) async {
     final t = _ticket;
     if (t.lines.isEmpty) {
@@ -703,12 +861,49 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
     if (_saving) return;
+
+    // For dine-in new orders without a table chosen, offer quick table pick once
+    if (!t.isAppending && t.orderType == 'dine_in' && t.tableId == null && _tables.isNotEmpty) {
+      await _pickTableInline();
+      if (!mounted) return;
+    }
+
     setState(() => _saving = true);
     try {
-      final orderId = await _ensureOrderCreated(t);
-      if (hold) await _state.api.post('/api/orders/$orderId/hold');
-      if (mounted) {
-        showToast(context, hold ? 'Order held. Find it under Orders.' : 'Order sent to the kitchen.');
+      int orderId;
+      if (t.isAppending) {
+        orderId = t.appendToOrderId!;
+        await _state.api.post('/api/orders/$orderId/items', {
+          'items': t.lines.map((l) => l.toOrderItem()).toList(),
+          'punch_comment': t.punchComment,
+        });
+      } else {
+        orderId = await _ensureOrderCreated(t);
+      }
+
+      if (hold && !t.isAppending) {
+        await _state.api.post('/api/orders/$orderId/hold');
+        if (mounted) {
+          showToast(context, 'Order held. Find it under Orders.');
+        }
+      } else {
+        // Auto-print KOT for all newly punched items so kitchen receives ticket & post-KOT guard is active!
+        String kotNo = '';
+        try {
+          final kotRes = await _state.api.post('/api/orders/$orderId/kot', {});
+          kotNo = (kotRes['kot_number'] ?? '').toString();
+        } catch (_) {
+          // Even if printer is offline, the order is saved & visible on Kitchen Display.
+        }
+        if (mounted) {
+          final target = t.isAppending ? ' to ${t.appendToOrderNumber}' : '';
+          showToast(
+            context,
+            kotNo.isNotEmpty
+                ? 'Punched$target & $kotNo sent to kitchen!'
+                : 'Punched$target & sent to kitchen!',
+          );
+        }
       }
       if (_cartSheetOpen && mounted) Navigator.of(context).pop();
       _resetTicket(t);
@@ -727,6 +922,36 @@ class _PosScreenState extends State<PosScreen> {
       showToast(context, 'Add items to the cart first.', isError: true);
       return;
     }
+
+    // If appending items onto an existing open order and clicking Pay, append first then open Pay on full bill!
+    if (existingOrder == null && t.isAppending) {
+      setState(() => _saving = true);
+      try {
+        final orderId = t.appendToOrderId!;
+        final res = await _state.api.post('/api/orders/$orderId/items', {
+          'items': t.lines.map((l) => l.toOrderItem()).toList(),
+          'punch_comment': t.punchComment,
+        });
+        try {
+          await _state.api.post('/api/orders/$orderId/kot', {});
+        } catch (_) {}
+        final updatedOrder = (res['order'] as Map<String, dynamic>?);
+        _resetTicket(t);
+        if (mounted) setState(() => _saving = false);
+        await _loadExtras();
+        if (updatedOrder != null && mounted) {
+          await _startPayment(existingOrder: updatedOrder);
+        }
+        return;
+      } catch (e) {
+        if (mounted) {
+          setState(() => _saving = false);
+          showToast(context, 'Could not add items to ${t.appendToOrderNumber}: ${friendlyError(e)}', isError: true);
+        }
+        return;
+      }
+    }
+
     final total = existingOrder != null ? toInt(existingOrder['total_paisa']) : _totalPaisa;
     final summary = existingOrder != null
         ? 'Bill ${existingOrder['order_number']}'
@@ -914,6 +1139,10 @@ class _PosScreenState extends State<PosScreen> {
       _holdOrSendToKitchen(hold: true);
       return KeyEventResult.handled;
     }
+    if (k == LogicalKeyboardKey.f10) {
+      _holdOrSendToKitchen(hold: false);
+      return KeyEventResult.handled;
+    }
     if (ctrl && k == LogicalKeyboardKey.keyN) {
       _newOrder();
       return KeyEventResult.handled;
@@ -1024,6 +1253,7 @@ class _PosScreenState extends State<PosScreen> {
                       error: _ordersError,
                       onRefresh: _loadExtras,
                       onPay: (o) => _startPayment(existingOrder: o),
+                      onPunchMore: _startPunchMore,
                       onResume: _resume,
                       onSplit: (o) => showSplitBillDialog(context, _state, o),
                       onReceipt: (o) => ReceiptStatusDialog.showForOrder(context, _state, toInt(o['id'])),
@@ -1430,6 +1660,38 @@ class _PosScreenState extends State<PosScreen> {
               ],
             ),
           ),
+        if (t.isAppending)
+          Container(
+            margin: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s8),
+            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s8),
+            decoration: BoxDecoration(
+              color: ViolaColors.primaryTint,
+              borderRadius: BorderRadius.circular(ViolaRadius.md),
+              border: Border.all(color: ViolaColors.primaryBorder),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.add_shopping_cart_outlined, size: 18, color: ViolaColors.primary),
+                const SizedBox(width: ViolaSpace.s8),
+                Expanded(
+                  child: Text(
+                    'Adding items to ${t.appendToOrderNumber}${t.tableLabel.isNotEmpty ? ' • Table ${t.tableLabel}' : ''}',
+                    style: ViolaType.caption12Semi.copyWith(color: ViolaColors.primary),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => _mutate(() {
+                    t.appendToOrderId = null;
+                    t.appendToOrderNumber = '';
+                  }),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(Icons.close, size: 16, color: ViolaColors.primary),
+                  ),
+                ),
+              ],
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(ViolaSpace.s16, ViolaSpace.s4, ViolaSpace.s16, ViolaSpace.s8),
           child: Wrap(
@@ -1440,13 +1702,15 @@ class _PosScreenState extends State<PosScreen> {
                 ChoiceChip(
                   label: Text(ot.label),
                   selected: t.orderType == ot.code,
-                  onSelected: (_) => _mutate(() {
-                    t.orderType = ot.code;
-                    if (ot != OrderType.dineIn) {
-                      t.tableId = null;
-                      t.tableLabel = '';
-                    }
-                  }),
+                  onSelected: t.isAppending
+                      ? null
+                      : (_) => _mutate(() {
+                            t.orderType = ot.code;
+                            if (ot != OrderType.dineIn) {
+                              t.tableId = null;
+                              t.tableLabel = '';
+                            }
+                          }),
                 ),
             ],
           ),
@@ -1470,12 +1734,28 @@ class _PosScreenState extends State<PosScreen> {
                 ],
               ),
               const SizedBox(height: ViolaSpace.s8),
-              // Fast inline Customer Phone+Name (auto-saves takeaway customers & checks Win-Back Discounts) / Server / Guests / Comment strip
+              // Fast inline Table / Customer Phone+Name / Server / Guests / Comment strip
               Wrap(
                 spacing: ViolaSpace.s8,
                 runSpacing: ViolaSpace.s4,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  if (t.orderType == 'dine_in')
+                    ActionChip(
+                      avatar: Icon(
+                        Icons.table_restaurant_outlined,
+                        size: 16,
+                        color: t.tableId != null ? ViolaColors.primary : ViolaColors.warning,
+                      ),
+                      backgroundColor: t.tableId != null ? ViolaColors.primaryTint : ViolaColors.warningBg,
+                      label: Text(
+                        t.tableLabel.isNotEmpty ? 'Table ${t.tableLabel}' : '+ Pick Table',
+                        style: ViolaType.caption12Semi.copyWith(
+                          color: t.tableId != null ? ViolaColors.primary : ViolaColors.warning,
+                        ),
+                      ),
+                      onPressed: _pickTableInline,
+                    ),
                   ActionChip(
                     avatar: Icon(
                       Icons.phone_outlined,
@@ -1652,14 +1932,14 @@ class _PosScreenState extends State<PosScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _totalRow('Subtotal', formatPkr(_subtotalPaisa)),
+              _totalRow('Subtotal (${t.itemCount} ${t.itemCount == 1 ? 'item' : 'items'})', formatPkr(_subtotalPaisa)),
               if (_effectiveDiscount > 0) _totalRow('Discount', '-${formatPkr(_effectiveDiscount)}'),
               _totalRow('Sales tax (${_taxRate.toStringAsFixed(_taxRate % 1 == 0 ? 0 : 1)}%)', formatPkr(_taxPaisa)),
               const SizedBox(height: ViolaSpace.s4),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Total', style: ViolaType.title20),
+                  Text(t.isAppending ? 'Added total' : 'Total', style: ViolaType.title20),
                   Flexible(
                     child: FittedBox(
                       fit: BoxFit.scaleDown,
@@ -1672,19 +1952,27 @@ class _PosScreenState extends State<PosScreen> {
               const SizedBox(height: ViolaSpace.s12),
               Row(
                 children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: true),
-                      icon: const Icon(Icons.pause_circle_outline, size: 18),
-                      label: const Text('Hold'),
+                  if (!t.isAppending) ...[
+                    Expanded(
+                      child: Tooltip(
+                        message: phone ? 'Hold order' : 'Hold order (F8)',
+                        child: OutlinedButton.icon(
+                          onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: true),
+                          icon: const Icon(Icons.pause_circle_outline, size: 18),
+                          label: const Text('Hold'),
+                        ),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: ViolaSpace.s8),
+                    const SizedBox(width: ViolaSpace.s8),
+                  ],
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: false),
-                      icon: const Icon(Icons.soup_kitchen_outlined, size: 18),
-                      label: const Text('Kitchen'),
+                    child: Tooltip(
+                      message: phone ? 'Punch order & print KOT' : 'Punch & Print KOT (F10)',
+                      child: OutlinedButton.icon(
+                        onPressed: empty || _saving ? null : () => _holdOrSendToKitchen(hold: false),
+                        icon: const Icon(Icons.print_outlined, size: 18),
+                        label: Text(t.isAppending ? 'Add & KOT' : 'Punch & KOT'),
+                      ),
                     ),
                   ),
                 ],
@@ -1696,7 +1984,11 @@ class _PosScreenState extends State<PosScreen> {
                   style: ElevatedButton.styleFrom(minimumSize: const Size.fromHeight(56), textStyle: ViolaType.body16Bold),
                   onPressed: empty || _saving ? null : () => _startPayment(),
                   icon: const Icon(Icons.payments_outlined, size: 20),
-                  label: Text(empty ? 'Pay' : 'Pay ${formatPkr(_totalPaisa)}'),
+                  label: Text(
+                    empty
+                        ? 'Pay'
+                        : (t.isAppending ? 'Add & Pay Bill' : 'Pay ${formatPkr(_totalPaisa)}'),
+                  ),
                 ),
               ),
             ],
@@ -1706,7 +1998,45 @@ class _PosScreenState extends State<PosScreen> {
     );
   }
 
+  Future<void> _editQuantityDirect(CartLine l) async {
+    final ctrl = TextEditingController(text: '${l.quantity}');
+    final res = await showDialog<int>(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text('Quantity — ${l.displayName}'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            labelText: 'Quantity (0 removes item)',
+            hintText: 'e.g. 5',
+          ),
+          onSubmitted: (_) => Navigator.pop(dCtx, int.tryParse(ctrl.text.trim())),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dCtx), child: const Text('Cancel')),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dCtx, int.tryParse(ctrl.text.trim())),
+            child: const Text('Set'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+    if (res == null || !mounted) return;
+    _mutate(() {
+      if (res <= 0) {
+        _ticket.lines.remove(l);
+      } else {
+        l.quantity = res.clamp(1, 999);
+      }
+    });
+  }
+
   Widget _cartLine(CartLine l) {
+    final unitEach = l.unitPricePaisa + l.modPrice;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s4),
       child: Column(
@@ -1728,13 +2058,10 @@ class _PosScreenState extends State<PosScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(l.displayName, style: ViolaType.body14Bold),
-                        if (l.detailLine.isNotEmpty)
-                          Text(l.detailLine, style: ViolaType.caption12)
-                        else
-                          Text(
-                            'Tap to add note or guest',
-                            style: ViolaType.caption12.copyWith(color: ViolaColors.subtle),
-                          ),
+                        Text(
+                          '${formatPkr(unitEach)} each${l.detailLine.isNotEmpty ? ' • ${l.detailLine}' : ''}',
+                          style: ViolaType.caption12,
+                        ),
                       ],
                     ),
                   ),
@@ -1765,9 +2092,19 @@ class _PosScreenState extends State<PosScreen> {
                   }
                 }),
               ),
-              SizedBox(
-                width: 32,
-                child: Text('${l.quantity}', textAlign: TextAlign.center, style: ViolaType.amount16()),
+              InkWell(
+                borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                onTap: () => _editQuantityDirect(l),
+                child: Container(
+                  constraints: const BoxConstraints(minWidth: 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: ViolaColors.surfaceSubtle,
+                    borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                    border: Border.all(color: ViolaColors.border),
+                  ),
+                  child: Text('${l.quantity}', textAlign: TextAlign.center, style: ViolaType.amount16()),
+                ),
               ),
               IconButton(
                 tooltip: 'One more ${l.itemName}',

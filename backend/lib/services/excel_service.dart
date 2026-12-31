@@ -571,4 +571,177 @@ class ExcelService {
     final bytes = excel.encode();
     return Uint8List.fromList(bytes!);
   }
+
+  /// Exports Auto P&L (Profit & Loss) statement to `.xlsx`.
+  Uint8List exportProfitAndLossExcel(Map<String, dynamic> pnl) {
+    final excel = Excel.createExcel();
+    final sheet = excel[excel.getDefaultSheet()!];
+
+    void addRow(List<dynamic> values) {
+      sheet.appendRow(values.map<CellValue>((v) {
+        if (v is int) return IntCellValue(v);
+        if (v is double) return DoubleCellValue(v);
+        return TextCellValue(v.toString());
+      }).toList());
+    }
+
+    addRow(['Viola Cafe — Auto Profit & Loss (P&L) Statement']);
+    addRow(['Period', '${pnl['from_date'] ?? 'All time'} to ${pnl['to_date'] ?? 'Today'}']);
+    addRow(['Auto-Posted Journal Entries', asInt(pnl['auto_posted_entries_count'])]);
+    addRow(['Books Balanced', pnl['books_balanced'] == true ? 'YES' : 'NO']);
+    addRow([]);
+    addRow(['Section', 'Account Code', 'Account Name', 'Amount (PKR)']);
+
+    for (final r in (pnl['revenue_rows'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      addRow(['Revenue', r['code'], r['name'], Money(asInt(r['amount_paisa'])).pkr]);
+    }
+    addRow(['TOTAL', '', 'Total Net Revenue', Money(asInt(pnl['total_revenue_paisa'])).pkr]);
+    addRow([]);
+
+    for (final r in (pnl['cogs_rows'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      addRow(['COGS', r['code'], r['name'], Money(asInt(r['amount_paisa'])).pkr]);
+    }
+    addRow(['TOTAL', '', 'Total Cost of Goods Sold (COGS)', Money(asInt(pnl['total_cogs_paisa'])).pkr]);
+    addRow(['SUMMARY', '', 'Gross Profit', Money(asInt(pnl['gross_profit_paisa'])).pkr]);
+    addRow(['SUMMARY', '', 'Gross Margin %', '${pnl['gross_margin_percent'] ?? 0}%']);
+    addRow(['SUMMARY', '', 'Food Cost %', '${pnl['food_cost_percent'] ?? 0}%']);
+    addRow([]);
+
+    for (final r in (pnl['expense_rows'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      addRow(['Operating Expense', r['code'], r['name'], Money(asInt(r['amount_paisa'])).pkr]);
+    }
+    addRow(['TOTAL', '', 'Total Operating Expenses', Money(asInt(pnl['total_operating_expenses_paisa'])).pkr]);
+    addRow([]);
+    addRow(['NET RESULT', '', 'Net Profit (Munafa)', Money(asInt(pnl['net_profit_paisa'])).pkr]);
+    addRow(['NET RESULT', '', 'Net Margin %', '${pnl['net_margin_percent'] ?? 0}%']);
+
+    return Uint8List.fromList(excel.encode()!);
+  }
+
+  /// Exports Auto SJL / Auto CJL / Auto GL Ledger to `.xlsx`.
+  Uint8List exportAutoLedgerExcel(Map<String, dynamic> ledger) {
+    final excel = Excel.createExcel();
+    final sheet = excel[excel.getDefaultSheet()!];
+
+    void addRow(List<dynamic> values) {
+      sheet.appendRow(values.map<CellValue>((v) {
+        if (v is int) return IntCellValue(v);
+        if (v is double) return DoubleCellValue(v);
+        return TextCellValue(v.toString());
+      }).toList());
+    }
+
+    addRow([ledger['title']?.toString() ?? 'Auto Ledger']);
+    addRow(['Period', '${ledger['from_date'] ?? 'All time'} to ${ledger['to_date'] ?? 'Today'}']);
+    addRow(['Opening Balance (PKR)', Money(asInt(ledger['opening_balance_paisa'])).pkr]);
+    addRow(['Total Debit (PKR)', Money(asInt(ledger['total_debit_paisa'])).pkr]);
+    addRow(['Total Credit (PKR)', Money(asInt(ledger['total_credit_paisa'])).pkr]);
+    addRow(['Closing Balance (PKR)', Money(asInt(ledger['closing_balance_paisa'])).pkr]);
+    addRow([]);
+    addRow(['Date', 'Voucher #', 'Type', 'Account Code', 'Account Name', 'Description', 'Debit (PKR)', 'Credit (PKR)', 'Running Balance (PKR)']);
+
+    for (final e in (ledger['entries'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      addRow([
+        e['entry_date'] ?? '',
+        e['voucher_number'] ?? '',
+        e['voucher_type'] ?? '',
+        e['account_code'] ?? '',
+        e['account_name'] ?? '',
+        (e['line_description'] ?? e['entry_description'] ?? '').toString(),
+        Money(asInt(e['debit_paisa'])).pkr,
+        Money(asInt(e['credit_paisa'])).pkr,
+        Money(asInt(e['running_balance_paisa'])).pkr,
+      ]);
+    }
+
+    return Uint8List.fromList(excel.encode()!);
+  }
+
+  /// Exports Reconciled Item-Wise & Summary-Wise Sales (with optional Period Comparison) to `.xlsx`.
+  Uint8List exportItemWiseSalesExcel(Map<String, dynamic> report) {
+    final excel = Excel.createExcel();
+    final sheet = excel[excel.getDefaultSheet()!];
+
+    void addRow(List<dynamic> values) {
+      sheet.appendRow(values.map<CellValue>((v) {
+        if (v is int) return IntCellValue(v);
+        if (v is double) return DoubleCellValue(v);
+        return TextCellValue(v.toString());
+      }).toList());
+    }
+
+    final sm = (report['summary'] as Map<String, dynamic>? ?? const {});
+    final rec = (report['reconciliation'] as Map<String, dynamic>? ?? const {});
+    final cmp = report['comparison'] as Map<String, dynamic>?;
+    final hasCmp = cmp != null;
+
+    addRow(['Viola Cafe — Item-Wise & Summary-Wise Sales Report']);
+    addRow(['Period', '${report['from_date']} to ${report['to_date']}']);
+    if (hasCmp) {
+      addRow(['Compared Against', '${cmp['compare_from']} to ${cmp['compare_to']}']);
+    }
+    addRow(['Reconciled (Item-Wise == Summary)', rec['is_exact_match'] == true ? 'EXACT MATCH (PKR 0 diff)' : 'CHECK']);
+    addRow([]);
+
+    addRow(['SUMMARY TOTALS', 'Amount / Count']);
+    addRow(['Bills', asInt(sm['order_count'])]);
+    addRow(['Total Items Sold (Net Qty)', asInt(sm['total_items_sold'])]);
+    addRow(['Menu Value (Gross)', Money(asInt(sm['gross_subtotal_paisa'])).pkr]);
+    addRow(['Discounts', Money(asInt(sm['total_discount_paisa'])).pkr]);
+    addRow(['Refunds (Pre-Tax)', Money(asInt(sm['refund_pre_tax_paisa'])).pkr]);
+    addRow(['Net Sales (Excl. Tax)', Money(asInt(sm['net_sales_paisa'])).pkr]);
+    addRow(['Sales Tax (Net)', Money(asInt(sm['net_tax_paisa'])).pkr]);
+    addRow(['Total Collected', Money(asInt(sm['total_collected_paisa'])).pkr]);
+    addRow([]);
+
+    addRow([
+      'Category',
+      'Item',
+      'Unit Price (PKR)',
+      'Qty Sold',
+      'Refunded Qty',
+      'Net Qty',
+      'Gross Value (PKR)',
+      'Discount (PKR)',
+      'Refund (PKR)',
+      'Net Sales (PKR)',
+      'Est. COGS (PKR)',
+      'Gross Profit (PKR)',
+      'Share %',
+      if (hasCmp) ...[
+        'Prev Qty',
+        'Qty Change',
+        'Prev Net Sales (PKR)',
+        'Sales Change (PKR)',
+        'Change %',
+      ],
+    ]);
+
+    for (final it in (report['items'] as List? ?? []).cast<Map<String, dynamic>>()) {
+      addRow([
+        it['category_name'] ?? '',
+        it['display_name'] ?? it['item_name'] ?? '',
+        Money(asInt(it['unit_price_paisa'])).pkr,
+        asInt(it['gross_quantity']),
+        asInt(it['refunded_quantity']),
+        asInt(it['net_quantity']),
+        Money(asInt(it['gross_sales_paisa'])).pkr,
+        Money(asInt(it['discount_paisa'])).pkr,
+        Money(asInt(it['refund_paisa'])).pkr,
+        Money(asInt(it['net_sales_paisa'])).pkr,
+        Money(asInt(it['estimated_cogs_paisa'])).pkr,
+        Money(asInt(it['gross_profit_paisa'])).pkr,
+        asDouble(it['share_percent']),
+        if (hasCmp) ...[
+          asInt(it['prev_net_quantity']),
+          asInt(it['qty_delta']),
+          Money(asInt(it['prev_net_sales_paisa'])).pkr,
+          Money(asInt(it['net_delta_paisa'])).pkr,
+          asDouble(it['net_delta_percent']),
+        ],
+      ]);
+    }
+
+    return Uint8List.fromList(excel.encode()!);
+  }
 }

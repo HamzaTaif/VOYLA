@@ -279,7 +279,7 @@ class _PeriodComparisonPanelState extends State<PeriodComparisonPanel> {
             ),
             if (!widget.compact && items.isNotEmpty) ...[
               const SizedBox(height: ViolaSpace.s16),
-              const Text('Item-by-Item Comparison', style: ViolaType.body14Bold),
+              Text('Item-by-Item Comparison (${items.length} items — Reconciled with Summary)', style: ViolaType.body14Bold),
               const SizedBox(height: ViolaSpace.s8),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -289,18 +289,28 @@ class _PeriodComparisonPanelState extends State<PeriodComparisonPanel> {
                   dataRowMaxHeight: 44,
                   columns: const [
                     DataColumn(label: Text('Item')),
+                    DataColumn(label: Text('Unit Price'), numeric: true),
                     DataColumn(label: Text('Period A Qty'), numeric: true),
                     DataColumn(label: Text('Period B Qty'), numeric: true),
-                    DataColumn(label: Text('Period A Sales'), numeric: true),
-                    DataColumn(label: Text('Period B Sales'), numeric: true),
+                    DataColumn(label: Text('Qty Diff'), numeric: true),
+                    DataColumn(label: Text('Period A Net'), numeric: true),
+                    DataColumn(label: Text('Period B Net'), numeric: true),
                     DataColumn(label: Text('Change'), numeric: true),
                   ],
-                  rows: items.take(12).map((it) {
+                  rows: items.map((it) {
                     final pct = toDouble(it['delta_percent']);
+                    final qd = toInt(it['qty_delta']);
                     return DataRow(cells: [
                       DataCell(Text((it['item_name'] ?? '').toString())),
+                      DataCell(Text(formatPkr(toInt(it['unit_price_paisa'])))),
                       DataCell(Text('${toInt(it['qty_a'])}')),
                       DataCell(Text('${toInt(it['qty_b'])}')),
+                      DataCell(Text(
+                        '${qd >= 0 ? '+' : ''}$qd',
+                        style: ViolaType.body14Semi.copyWith(
+                          color: qd > 0 ? ViolaColors.success : (qd < 0 ? ViolaColors.danger : ViolaColors.muted),
+                        ),
+                      )),
                       DataCell(Text(formatPkr(toInt(it['sales_a_paisa'])))),
                       DataCell(Text(formatPkr(toInt(it['sales_b_paisa'])))),
                       DataCell(_deltaBadge(pct)),

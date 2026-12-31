@@ -714,8 +714,109 @@ void registerEnterpriseRoutes(Router r, AppContext ctx) {
       currentTo: req.url.queryParameters['current_to'] ?? today,
       previousFrom: req.url.queryParameters['previous_from'] ?? prevMonthStart,
       previousTo: req.url.queryParameters['previous_to'] ?? prevMonthEnd,
+      branchId: qInt(req, 'branch_id'),
     );
     return jsonOk(data);
+  });
+
+  r.get('/api/accounting/profit-loss/export.xlsx', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.accountingView);
+    final q = req.url.queryParameters;
+    final pnl = await ctx.accounting.getProfitAndLoss(
+      fromDate: q['from_date'],
+      toDate: q['to_date'],
+      branchId: qInt(req, 'branch_id'),
+    );
+    final bytes = ctx.excel.exportProfitAndLossExcel(pnl);
+    return Response.ok(
+      bytes,
+      headers: {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': 'attachment; filename="viola_cafe_auto_pnl.xlsx"',
+      },
+    );
+  });
+
+  r.get('/api/accounting/auto-ledger', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.accountingView);
+    final q = req.url.queryParameters;
+    final data = await ctx.accounting.getAutoLedger(
+      ledgerType: q['type'] ?? 'sjl',
+      fromDate: q['from_date'],
+      toDate: q['to_date'],
+      branchId: qInt(req, 'branch_id'),
+      accountId: qInt(req, 'account_id'),
+      search: q['q'] ?? q['search'],
+    );
+    return jsonOk(data);
+  });
+
+  r.get('/api/accounting/auto-ledger/export.xlsx', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.accountingView);
+    final q = req.url.queryParameters;
+    final type = q['type'] ?? 'sjl';
+    final ledger = await ctx.accounting.getAutoLedger(
+      ledgerType: type,
+      fromDate: q['from_date'],
+      toDate: q['to_date'],
+      branchId: qInt(req, 'branch_id'),
+      accountId: qInt(req, 'account_id'),
+      search: q['q'] ?? q['search'],
+    );
+    final bytes = ctx.excel.exportAutoLedgerExcel(ledger);
+    return Response.ok(
+      bytes,
+      headers: {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': 'attachment; filename="viola_cafe_auto_${type}_ledger.xlsx"',
+      },
+    );
+  });
+
+  r.get('/api/reports/item-wise', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.reportsSales);
+    final q = req.url.queryParameters;
+    final today = PktTime.formatDate(DateTime.now());
+    final data = await ctx.reports.getItemWiseSalesReport(
+      fromDate: q['from_date'] ?? today,
+      toDate: q['to_date'] ?? q['from_date'] ?? today,
+      compareFrom: q['compare_from'],
+      compareTo: q['compare_to'],
+      branchId: qInt(req, 'branch_id'),
+      search: q['q'] ?? q['search'],
+      category: q['category'],
+      sortBy: q['sort_by'] ?? 'net_sales',
+    );
+    return jsonOk(data);
+  });
+
+  r.get('/api/reports/item-wise/export.xlsx', (Request req) async {
+    final user = authenticate(req, ctx.security);
+    ctx.security.requirePermission(user, Permissions.reportsSales);
+    final q = req.url.queryParameters;
+    final today = PktTime.formatDate(DateTime.now());
+    final report = await ctx.reports.getItemWiseSalesReport(
+      fromDate: q['from_date'] ?? today,
+      toDate: q['to_date'] ?? q['from_date'] ?? today,
+      compareFrom: q['compare_from'],
+      compareTo: q['compare_to'],
+      branchId: qInt(req, 'branch_id'),
+      search: q['q'] ?? q['search'],
+      category: q['category'],
+      sortBy: q['sort_by'] ?? 'net_sales',
+    );
+    final bytes = ctx.excel.exportItemWiseSalesExcel(report);
+    return Response.ok(
+      bytes,
+      headers: {
+        'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'content-disposition': 'attachment; filename="viola_cafe_item_wise_sales.xlsx"',
+      },
+    );
   });
 
   r.get('/api/accounting/channel-plus-minus', (Request req) async {

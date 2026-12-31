@@ -24,6 +24,7 @@ class PosOrdersView extends StatefulWidget {
   final void Function(Map<String, dynamic> order) onSplit;
   final void Function(Map<String, dynamic> order) onReceipt;
   final void Function(Map<String, dynamic> order) onRefund;
+  final void Function(Map<String, dynamic> order)? onPunchMore;
 
   const PosOrdersView({
     super.key,
@@ -37,6 +38,7 @@ class PosOrdersView extends StatefulWidget {
     required this.onSplit,
     required this.onReceipt,
     required this.onRefund,
+    this.onPunchMore,
   });
 
   @override
@@ -606,6 +608,12 @@ class _PosOrdersViewState extends State<PosOrdersView> {
                     onPressed: () => widget.onPay(o),
                     icon: const Icon(Icons.payments_outlined, size: 18),
                     label: const Text('Take payment'),
+                  ),
+                if (isOpen && widget.onPunchMore != null)
+                  OutlinedButton.icon(
+                    onPressed: () => widget.onPunchMore!(o),
+                    icon: const Icon(Icons.add_shopping_cart_outlined, size: 18),
+                    label: const Text('Punch More'),
                   ),
                 if (isOpen)
                   OutlinedButton.icon(

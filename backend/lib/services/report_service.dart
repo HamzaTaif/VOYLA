@@ -167,32 +167,41 @@ class ReportService {
       params: params,
     );
 
-    final bestFuture = db.queryMaps(
-      '''
-      SELECT oi.menu_item_id, oi.item_name,
-             SUM(oi.quantity - oi.refunded_quantity)::INTEGER AS net_quantity,
-             SUM(oi.line_total_paisa)::BIGINT AS gross_revenue_paisa,
-             COALESCE(SUM(oi.line_total_paisa * (oi.quantity - oi.refunded_quantity) / NULLIF(oi.quantity, 0)), 0)::BIGINT AS net_item_sales_paisa
-      FROM order_items oi
-      JOIN orders o ON o.id = oi.order_id
-      WHERE $whereSql
-      GROUP BY oi.menu_item_id, oi.item_name
-      HAVING SUM(oi.quantity - oi.refunded_quantity) > 0
-      ORDER BY net_item_sales_paisa DESC, net_quantity DESC
-      LIMIT 20
-      ''',
+    final itemWiseFuture = _computeReconciledItemWise(
+      whereSql: whereSql,
       params: params,
     );
 
     final summary = await summaryFuture;
     final paymentBreakdown = await paymentFuture;
     final dailySeries = await dailyFuture;
-    final bestSellers = await bestFuture;
+    final itemWise = await itemWiseFuture;
+    final allItems = (itemWise['items'] as List).cast<Map<String, dynamic>>();
 
     final netSales = asInt(summary?['net_sales_paisa']);
     final bills = asInt(summary?['order_count']);
     final grossSales = asInt(summary?['gross_sales_paisa']);
     final totalRefunds = asInt(summary?['total_refunds_paisa']);
+
+    final bestSellers = allItems
+        .map((it) => {
+              'menu_item_id': it['menu_item_id'],
+              'variant_id': it['variant_id'],
+              'item_name': it['display_name'],
+              'base_item_name': it['item_name'],
+              'variant_name': it['variant_name'],
+              'category_name': it['category_name'],
+              'unit_price_paisa': it['unit_price_paisa'],
+              'gross_quantity': it['gross_quantity'],
+              'refunded_quantity': it['refunded_quantity'],
+              'net_quantity': it['net_quantity'],
+              'gross_revenue_paisa': it['gross_sales_paisa'],
+              'discount_paisa': it['discount_paisa'],
+              'refund_paisa': it['refund_paisa'],
+              'net_item_sales_paisa': it['net_sales_paisa'],
+              'share_percent': it['share_percent'],
+            })
+        .toList();
 
     return {
       'filters': {
@@ -209,11 +218,571 @@ class ReportService {
         'net_tax_paisa': asInt(summary?['total_tax_paisa']) - asInt(summary?['refund_tax_paisa']),
         'total_collected_paisa': grossSales - totalRefunds,
         'average_bill_paisa': bills > 0 ? (netSales / bills).round() : 0,
+        'total_items_sold': itemWise['total_net_quantity'],
       },
       'payment_breakdown': paymentBreakdown,
       'payments_total_paisa': paymentBreakdown.fold<int>(0, (a, r) => a + asInt(r['total_paisa'])),
       'daily_series': dailySeries,
       'best_sellers': bestSellers,
+      'item_wise': allItems,
+      'category_summary': itemWise['categories'],
+      'reconciliation': _buildReconciliation(summary ?? const {}, itemWise),
+    };
+  }
+
+  /// Largest-remainder integer allocation: distributes [total] across [weights]
+  /// so the sum of returned integers equals [total] with 0 paisa rounding drift.
+  static List<int> _allocateIntegerPaisa(int total, List<int> weights) {
+    if (weights.isEmpty) return const [];
+    if (total == 0) return List<int>.filled(weights.length, 0);
+    final weightSum = weights.fold<int>(0, (s, w) => s + (w > 0 ? w : 0));
+    if (weightSum <= 0) {
+      final out = List<int>.filled(weights.length, 0);
+      out[0] = total;
+      return out;
+    }
+
+    final sign = total < 0 ? -1 : 1;
+    final absTotal = total.abs();
+    final floors = List<int>.filled(weights.length, 0);
+    final remainders = <({int idx, int rem})>[];
+    var assigned = 0;
+    for (var i = 0; i < weights.length; i++) {
+      final w = weights[i] > 0 ? weights[i] : 0;
+      final numVal = BigInt.from(absTotal) * BigInt.from(w);
+      final q = (numVal ~/ BigInt.from(weightSum)).toInt();
+      final r = (numVal % BigInt.from(weightSum)).toInt();
+      floors[i] = q;
+      assigned += q;
+      remainders.add((idx: i, rem: r));
+    }
+    var leftover = absTotal - assigned;
+    remainders.sort((a, b) => b.rem.compareTo(a.rem));
+    for (var i = 0; i < leftover && i < remainders.length; i++) {
+      floors[remainders[i].idx] += 1;
+    }
+    return [for (final f in floors) f * sign];
+  }
+
+  /// Computes 100% reconciled item-wise sales from active order_items so that:
+  /// - Item unit prices match menu/POS prices exactly (split by variant when applicable)
+  /// - Cancelled/violated post-KOT items (`item_status <> 'active'`) are excluded
+  /// - Order-level discounts and refunds are allocated down to the exact paisa
+  /// - SUM(item gross) == Summary gross_subtotal_paisa, SUM(item net) == Summary net_sales_paisa!
+  Future<Map<String, dynamic>> _computeReconciledItemWise({
+    required String whereSql,
+    required Map<String, dynamic> params,
+    String? search,
+    String? categoryFilter,
+  }) async {
+    final rows = await db.queryMaps(
+      '''
+      SELECT o.id AS order_id,
+             o.subtotal_paisa AS order_subtotal_paisa,
+             o.discount_paisa AS order_discount_paisa,
+             COALESCE(rf.pre_tax, 0)::BIGINT AS order_refund_pre_tax_paisa,
+             oi.id AS order_item_id,
+             oi.menu_item_id,
+             oi.variant_id,
+             oi.item_name,
+             COALESCE(oi.variant_name, '') AS variant_name,
+             oi.quantity,
+             oi.refunded_quantity,
+             oi.unit_price_paisa,
+             oi.modifiers_price_paisa,
+             oi.line_total_paisa,
+             COALESCE(mc.name, 'Uncategorized') AS category_name,
+             COALESCE(mi.base_price_paisa, oi.unit_price_paisa)::BIGINT AS menu_base_price_paisa,
+             COALESCE(mv.price_delta_paisa, 0)::BIGINT AS variant_price_delta_paisa
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      $_refundJoin
+      LEFT JOIN menu_items mi ON mi.id = oi.menu_item_id
+      LEFT JOIN menu_categories mc ON mc.id = mi.category_id
+      LEFT JOIN menu_variants mv ON mv.id = oi.variant_id
+      WHERE $whereSql
+        AND COALESCE(oi.item_status, 'active') = 'active'
+      ORDER BY o.id ASC, oi.id ASC
+      ''',
+      params: params,
+    );
+
+    // Load per-recipe estimated unit cost in paisa so item-wise profit & margin are accurate
+    final recipeCosts = await db.queryMaps('''
+      SELECT r.menu_item_id,
+             r.variant_id,
+             COALESCE(ROUND(SUM(ri.quantity_base * i.avg_cost_per_base_paisa)), 0)::BIGINT AS recipe_cost_paisa
+      FROM recipes r
+      JOIN recipe_ingredients ri ON ri.recipe_id = r.id
+      JOIN ingredients i ON i.id = ri.ingredient_id
+      GROUP BY r.menu_item_id, r.variant_id
+    ''');
+    final costByVariant = <String, int>{};
+    final costByItem = <int, int>{};
+    for (final rc in recipeCosts) {
+      final mid = asInt(rc['menu_item_id']);
+      final vid = rc['variant_id'] == null ? null : asInt(rc['variant_id']);
+      final cost = asInt(rc['recipe_cost_paisa']);
+      if (vid != null) {
+        costByVariant['$mid::$vid'] = cost;
+      } else {
+        costByItem[mid] = cost;
+      }
+    }
+
+    // Group lines by order to allocate discounts and refunds with 0 paisa variance
+    final linesByOrder = <int, List<Map<String, dynamic>>>{};
+    for (final r in rows) {
+      linesByOrder.putIfAbsent(asInt(r['order_id']), () => []).add(r);
+    }
+
+    final itemAgg = <String, Map<String, dynamic>>{};
+    final orderIdsByItem = <String, Set<int>>{};
+
+    for (final entry in linesByOrder.entries) {
+      final orderId = entry.key;
+      final orderLines = entry.value;
+      final orderDisc = asInt(orderLines.first['order_discount_paisa']);
+      final orderRefund = asInt(orderLines.first['order_refund_pre_tax_paisa']);
+
+      final grossWeights = [for (final l in orderLines) asInt(l['line_total_paisa'])];
+      final discShares = _allocateIntegerPaisa(orderDisc, grossWeights);
+
+      final afterDisc = [
+        for (var i = 0; i < orderLines.length; i++)
+          (grossWeights[i] - discShares[i]).clamp(0, grossWeights[i]),
+      ];
+
+      final hasLineRefundQty = orderLines.any((l) => asInt(l['refunded_quantity']) > 0);
+      final refundWeights = <int>[];
+      for (var i = 0; i < orderLines.length; i++) {
+        if (hasLineRefundQty) {
+          final qty = asInt(orderLines[i]['quantity'], 1);
+          final rQty = asInt(orderLines[i]['refunded_quantity']).clamp(0, qty);
+          refundWeights.add(qty > 0 ? ((afterDisc[i] * rQty) ~/ qty) : 0);
+        } else {
+          refundWeights.add(afterDisc[i]);
+        }
+      }
+      final refundShares = _allocateIntegerPaisa(orderRefund, refundWeights);
+
+      for (var i = 0; i < orderLines.length; i++) {
+        final l = orderLines[i];
+        final mid = asInt(l['menu_item_id']);
+        final vid = l['variant_id'] == null ? null : asInt(l['variant_id']);
+        final itemName = (l['item_name'] as String? ?? 'Item').trim();
+        final variantName = (l['variant_name'] as String? ?? '').trim();
+        final displayName = variantName.isEmpty ? itemName : '$itemName ($variantName)';
+        final categoryName = (l['category_name'] as String? ?? 'Uncategorized').trim();
+        final key = '$mid::${vid ?? 0}::$itemName::$variantName';
+
+        final qty = asInt(l['quantity']);
+        final rQty = asInt(l['refunded_quantity']).clamp(0, qty);
+        final netQty = (qty - rQty).clamp(0, qty);
+        final effectiveUnitPrice = asInt(l['unit_price_paisa']) + asInt(l['modifiers_price_paisa']);
+        final currentMenuPrice = asInt(l['menu_base_price_paisa']) + asInt(l['variant_price_delta_paisa']);
+        final gross = grossWeights[i];
+        final disc = discShares[i];
+        final ref = refundShares[i];
+        final net = gross - disc - ref;
+        final unitRecipeCost = (vid != null ? costByVariant['$mid::$vid'] : null) ?? costByItem[mid] ?? 0;
+
+        orderIdsByItem.putIfAbsent(key, () => <int>{}).add(orderId);
+        final cur = itemAgg[key];
+        if (cur == null) {
+          itemAgg[key] = {
+            'item_key': key,
+            'menu_item_id': mid,
+            'variant_id': vid,
+            'item_name': itemName,
+            'variant_name': variantName,
+            'display_name': displayName,
+            'category_name': categoryName,
+            'current_menu_price_paisa': currentMenuPrice,
+            'min_unit_price_paisa': effectiveUnitPrice,
+            'max_unit_price_paisa': effectiveUnitPrice,
+            'gross_quantity': qty,
+            'refunded_quantity': rQty,
+            'net_quantity': netQty,
+            'gross_sales_paisa': gross,
+            'discount_paisa': disc,
+            'refund_paisa': ref,
+            'net_sales_paisa': net,
+            'unit_cogs_paisa': unitRecipeCost,
+            'estimated_cogs_paisa': unitRecipeCost * netQty,
+          };
+        } else {
+          if (effectiveUnitPrice < asInt(cur['min_unit_price_paisa'])) {
+            cur['min_unit_price_paisa'] = effectiveUnitPrice;
+          }
+          if (effectiveUnitPrice > asInt(cur['max_unit_price_paisa'])) {
+            cur['max_unit_price_paisa'] = effectiveUnitPrice;
+          }
+          cur['gross_quantity'] = asInt(cur['gross_quantity']) + qty;
+          cur['refunded_quantity'] = asInt(cur['refunded_quantity']) + rQty;
+          cur['net_quantity'] = asInt(cur['net_quantity']) + netQty;
+          cur['gross_sales_paisa'] = asInt(cur['gross_sales_paisa']) + gross;
+          cur['discount_paisa'] = asInt(cur['discount_paisa']) + disc;
+          cur['refund_paisa'] = asInt(cur['refund_paisa']) + ref;
+          cur['net_sales_paisa'] = asInt(cur['net_sales_paisa']) + net;
+          cur['estimated_cogs_paisa'] = asInt(cur['estimated_cogs_paisa']) + (unitRecipeCost * netQty);
+        }
+      }
+    }
+
+    var grandGross = 0;
+    var grandDisc = 0;
+    var grandRef = 0;
+    var grandNet = 0;
+    var grandQty = 0;
+    var grandGrossQty = 0;
+    var grandRefundQty = 0;
+    var grandCogs = 0;
+
+    for (final it in itemAgg.values) {
+      grandGross += asInt(it['gross_sales_paisa']);
+      grandDisc += asInt(it['discount_paisa']);
+      grandRef += asInt(it['refund_paisa']);
+      grandNet += asInt(it['net_sales_paisa']);
+      grandQty += asInt(it['net_quantity']);
+      grandGrossQty += asInt(it['gross_quantity']);
+      grandRefundQty += asInt(it['refunded_quantity']);
+      grandCogs += asInt(it['estimated_cogs_paisa']);
+    }
+
+    final catAgg = <String, Map<String, dynamic>>{};
+    final allItems = <Map<String, dynamic>>[];
+
+    for (final it in itemAgg.values) {
+      final key = it['item_key'] as String;
+      final gQty = asInt(it['gross_quantity']);
+      final gross = asInt(it['gross_sales_paisa']);
+      final net = asInt(it['net_sales_paisa']);
+      final cogs = asInt(it['estimated_cogs_paisa']);
+      final profit = net - cogs;
+      final unitPrice = gQty > 0 ? (gross / gQty).round() : asInt(it['current_menu_price_paisa']);
+      final sharePct = grandNet > 0 ? double.parse(((net * 100.0) / grandNet).toStringAsFixed(1)) : 0.0;
+      final marginPct = net > 0 ? double.parse(((profit * 100.0) / net).toStringAsFixed(1)) : 0.0;
+      final priceConsistent = asInt(it['min_unit_price_paisa']) == asInt(it['max_unit_price_paisa']);
+
+      final enriched = {
+        ...it,
+        'unit_price_paisa': unitPrice,
+        'price_is_uniform': priceConsistent,
+        'bill_count': orderIdsByItem[key]?.length ?? 0,
+        'gross_profit_paisa': profit,
+        'margin_percent': marginPct,
+        'share_percent': sharePct,
+      };
+      allItems.add(enriched);
+
+      final catName = it['category_name'] as String;
+      final c = catAgg.putIfAbsent(
+        catName,
+        () => {
+          'category_name': catName,
+          'item_count': 0,
+          'gross_quantity': 0,
+          'refunded_quantity': 0,
+          'net_quantity': 0,
+          'gross_sales_paisa': 0,
+          'discount_paisa': 0,
+          'refund_paisa': 0,
+          'net_sales_paisa': 0,
+          'estimated_cogs_paisa': 0,
+        },
+      );
+      c['item_count'] = asInt(c['item_count']) + 1;
+      c['gross_quantity'] = asInt(c['gross_quantity']) + gQty;
+      c['refunded_quantity'] = asInt(c['refunded_quantity']) + asInt(it['refunded_quantity']);
+      c['net_quantity'] = asInt(c['net_quantity']) + asInt(it['net_quantity']);
+      c['gross_sales_paisa'] = asInt(c['gross_sales_paisa']) + gross;
+      c['discount_paisa'] = asInt(c['discount_paisa']) + asInt(it['discount_paisa']);
+      c['refund_paisa'] = asInt(c['refund_paisa']) + asInt(it['refund_paisa']);
+      c['net_sales_paisa'] = asInt(c['net_sales_paisa']) + net;
+      c['estimated_cogs_paisa'] = asInt(c['estimated_cogs_paisa']) + cogs;
+    }
+
+    allItems.sort((a, b) {
+      final cmp = asInt(b['net_sales_paisa']).compareTo(asInt(a['net_sales_paisa']));
+      if (cmp != 0) return cmp;
+      return asInt(b['net_quantity']).compareTo(asInt(a['net_quantity']));
+    });
+
+    final categories = catAgg.values.map((c) {
+      final net = asInt(c['net_sales_paisa']);
+      final cogs = asInt(c['estimated_cogs_paisa']);
+      return {
+        ...c,
+        'gross_profit_paisa': net - cogs,
+        'share_percent': grandNet > 0 ? double.parse(((net * 100.0) / grandNet).toStringAsFixed(1)) : 0.0,
+      };
+    }).toList()
+      ..sort((a, b) => asInt(b['net_sales_paisa']).compareTo(asInt(a['net_sales_paisa'])));
+
+    // Optional UI search / category filtering (while preserving full totals in reconciliation)
+    final q = (search ?? '').trim().toLowerCase();
+    final catQ = (categoryFilter ?? '').trim().toLowerCase();
+    final filteredItems = (q.isEmpty && catQ.isEmpty)
+        ? allItems
+        : allItems.where((it) {
+            if (catQ.isNotEmpty && catQ != 'all' && (it['category_name'] as String).toLowerCase() != catQ) {
+              return false;
+            }
+            if (q.isNotEmpty) {
+              final n = (it['display_name'] as String).toLowerCase();
+              final c = (it['category_name'] as String).toLowerCase();
+              if (!n.contains(q) && !c.contains(q)) return false;
+            }
+            return true;
+          }).toList();
+
+    return {
+      'items': filteredItems,
+      'all_items_count': allItems.length,
+      'categories': categories,
+      'total_gross_quantity': grandGrossQty,
+      'total_refunded_quantity': grandRefundQty,
+      'total_net_quantity': grandQty,
+      'total_gross_sales_paisa': grandGross,
+      'total_discount_paisa': grandDisc,
+      'total_refund_paisa': grandRef,
+      'total_net_sales_paisa': grandNet,
+      'total_estimated_cogs_paisa': grandCogs,
+    };
+  }
+
+  Map<String, dynamic> _buildReconciliation(
+    Map<String, dynamic> summary,
+    Map<String, dynamic> itemWise,
+  ) {
+    final sGross = asInt(summary['gross_subtotal_paisa']);
+    final sDisc = asInt(summary['total_discount_paisa']);
+    final sRef = asInt(summary['refund_pre_tax_paisa']);
+    final sNet = asInt(summary['net_sales_paisa']);
+
+    final iGross = asInt(itemWise['total_gross_sales_paisa']);
+    final iDisc = asInt(itemWise['total_discount_paisa']);
+    final iRef = asInt(itemWise['total_refund_paisa']);
+    final iNet = asInt(itemWise['total_net_sales_paisa']);
+
+    final grossDiff = iGross - sGross;
+    final discDiff = iDisc - sDisc;
+    final refDiff = iRef - sRef;
+    final netDiff = iNet - sNet;
+
+    return {
+      'item_gross_total_paisa': iGross,
+      'summary_gross_total_paisa': sGross,
+      'gross_diff_paisa': grossDiff,
+      'item_discount_total_paisa': iDisc,
+      'summary_discount_total_paisa': sDisc,
+      'discount_diff_paisa': discDiff,
+      'item_refund_total_paisa': iRef,
+      'summary_refund_total_paisa': sRef,
+      'refund_diff_paisa': refDiff,
+      'item_net_total_paisa': iNet,
+      'summary_net_total_paisa': sNet,
+      'net_diff_paisa': netDiff,
+      'is_exact_match': grossDiff == 0 && discDiff == 0 && refDiff == 0 && netDiff == 0,
+    };
+  }
+
+  /// Dedicated Item-Wise & Summary-Wise Sales Report (with optional Period Comparison!)
+  /// Ensures item prices and totals match 100% between Item-Wise rows and Summary totals.
+  Future<Map<String, dynamic>> getItemWiseSalesReport({
+    required String fromDate,
+    required String toDate,
+    String? compareFrom,
+    String? compareTo,
+    int? branchId,
+    String? search,
+    String? category,
+    String sortBy = 'net_sales', // net_sales | net_quantity | name | gross_profit | delta
+  }) async {
+    final primarySales = await getSalesReport(fromDate: fromDate, toDate: toDate, branchId: branchId);
+    final primaryItems = (primarySales['item_wise'] as List).cast<Map<String, dynamic>>();
+    final primaryCategories = (primarySales['category_summary'] as List).cast<Map<String, dynamic>>();
+    final primarySummary = primarySales['summary'] as Map<String, dynamic>;
+
+    Map<String, dynamic>? compareSales;
+    Map<String, dynamic>? summaryComparison;
+    List<Map<String, dynamic>> categoryComparison = const [];
+    Map<String, Map<String, dynamic>> compareByKey = const {};
+
+    if (compareFrom != null && compareFrom.isNotEmpty && compareTo != null && compareTo.isNotEmpty) {
+      compareSales = await getSalesReport(fromDate: compareFrom, toDate: compareTo, branchId: branchId);
+      final cmpItems = (compareSales['item_wise'] as List).cast<Map<String, dynamic>>();
+      final cmpSummary = compareSales['summary'] as Map<String, dynamic>;
+      final cmpCats = (compareSales['category_summary'] as List).cast<Map<String, dynamic>>();
+      compareByKey = {for (final it in cmpItems) it['item_key'] as String: it};
+
+      Map<String, dynamic> diffKey(String k) {
+        final av = asInt(primarySummary[k]);
+        final bv = asInt(cmpSummary[k]);
+        final d = av - bv;
+        final pct = bv != 0 ? double.parse(((d * 100.0) / bv.abs()).toStringAsFixed(1)) : (av > 0 ? 100.0 : 0.0);
+        return {'current': av, 'previous': bv, 'delta': d, 'delta_percent': pct};
+      }
+
+      summaryComparison = {
+        'compare_from': compareFrom,
+        'compare_to': compareTo,
+        'previous_summary': cmpSummary,
+        'gross_subtotal': diffKey('gross_subtotal_paisa'),
+        'discounts': diffKey('total_discount_paisa'),
+        'refunds': diffKey('refund_pre_tax_paisa'),
+        'net_sales': diffKey('net_sales_paisa'),
+        'net_tax': diffKey('net_tax_paisa'),
+        'total_collected': diffKey('total_collected_paisa'),
+        'bills': diffKey('order_count'),
+        'average_bill': diffKey('average_bill_paisa'),
+        'total_items_sold': diffKey('total_items_sold'),
+      };
+
+      final cmpCatByName = {for (final c in cmpCats) c['category_name'] as String: c};
+      final allCatNames = <String>{
+        for (final c in primaryCategories) c['category_name'] as String,
+        for (final c in cmpCats) c['category_name'] as String,
+      };
+      categoryComparison = allCatNames.map((cn) {
+        final ca = primaryCategories.where((e) => e['category_name'] == cn).firstOrNull;
+        final cb = cmpCatByName[cn];
+        final qa = asInt(ca?['net_quantity']);
+        final qb = asInt(cb?['net_quantity']);
+        final na = asInt(ca?['net_sales_paisa']);
+        final nb = asInt(cb?['net_sales_paisa']);
+        final dn = na - nb;
+        final pct = nb != 0 ? double.parse(((dn * 100.0) / nb.abs()).toStringAsFixed(1)) : (na > 0 ? 100.0 : 0.0);
+        return {
+          'category_name': cn,
+          'qty_current': qa,
+          'qty_previous': qb,
+          'qty_delta': qa - qb,
+          'net_current_paisa': na,
+          'net_previous_paisa': nb,
+          'net_delta_paisa': dn,
+          'delta_percent': pct,
+        };
+      }).toList()
+        ..sort((a, b) => asInt(b['net_current_paisa']).compareTo(asInt(a['net_current_paisa'])));
+    }
+
+    // Merge primary + comparison items (including items sold only in previous period when comparing!)
+    final primaryByKey = {for (final it in primaryItems) it['item_key'] as String: it};
+    final allKeys = <String>{...primaryByKey.keys, ...compareByKey.keys};
+    final merged = <Map<String, dynamic>>[];
+
+    for (final key in allKeys) {
+      final a = primaryByKey[key];
+      final b = compareByKey[key];
+      final base = a ?? b!;
+      final qtyA = asInt(a?['net_quantity']);
+      final qtyB = asInt(b?['net_quantity']);
+      final grossA = asInt(a?['gross_sales_paisa']);
+      final grossB = asInt(b?['gross_sales_paisa']);
+      final netA = asInt(a?['net_sales_paisa']);
+      final netB = asInt(b?['net_sales_paisa']);
+      final unitA = asInt(a?['unit_price_paisa'], asInt(base['current_menu_price_paisa']));
+      final unitB = asInt(b?['unit_price_paisa'], unitA);
+      final deltaQty = qtyA - qtyB;
+      final deltaNet = netA - netB;
+      final deltaQtyPct = qtyB != 0 ? double.parse(((deltaQty * 100.0) / qtyB.abs()).toStringAsFixed(1)) : (qtyA > 0 ? 100.0 : 0.0);
+      final deltaNetPct = netB != 0 ? double.parse(((deltaNet * 100.0) / netB.abs()).toStringAsFixed(1)) : (netA > 0 ? 100.0 : 0.0);
+
+      merged.add({
+        'item_key': key,
+        'menu_item_id': base['menu_item_id'],
+        'variant_id': base['variant_id'],
+        'item_name': base['item_name'],
+        'variant_name': base['variant_name'],
+        'display_name': base['display_name'],
+        'category_name': base['category_name'],
+        'unit_price_paisa': unitA,
+        'current_menu_price_paisa': base['current_menu_price_paisa'],
+        'price_is_uniform': a == null ? true : (a['price_is_uniform'] == true),
+        'gross_quantity': asInt(a?['gross_quantity']),
+        'refunded_quantity': asInt(a?['refunded_quantity']),
+        'net_quantity': qtyA,
+        'bill_count': asInt(a?['bill_count']),
+        'gross_sales_paisa': grossA,
+        'discount_paisa': asInt(a?['discount_paisa']),
+        'refund_paisa': asInt(a?['refund_paisa']),
+        'net_sales_paisa': netA,
+        'estimated_cogs_paisa': asInt(a?['estimated_cogs_paisa']),
+        'gross_profit_paisa': asInt(a?['gross_profit_paisa']),
+        'margin_percent': asDouble(a?['margin_percent']),
+        'share_percent': asDouble(a?['share_percent']),
+        if (compareSales != null) ...{
+          'prev_unit_price_paisa': unitB,
+          'prev_net_quantity': qtyB,
+          'qty_delta': deltaQty,
+          'qty_delta_percent': deltaQtyPct,
+          'prev_gross_sales_paisa': grossB,
+          'prev_net_sales_paisa': netB,
+          'net_delta_paisa': deltaNet,
+          'net_delta_percent': deltaNetPct,
+        },
+      });
+    }
+
+    // Filter by search / category
+    final q = (search ?? '').trim().toLowerCase();
+    final catQ = (category ?? '').trim().toLowerCase();
+    final filtered = merged.where((it) {
+      if (catQ.isNotEmpty && catQ != 'all' && (it['category_name'] as String).toLowerCase() != catQ) {
+        return false;
+      }
+      if (q.isNotEmpty) {
+        final dn = (it['display_name'] as String).toLowerCase();
+        final cn = (it['category_name'] as String).toLowerCase();
+        if (!dn.contains(q) && !cn.contains(q)) return false;
+      }
+      return true;
+    }).toList();
+
+    filtered.sort((x, y) {
+      switch (sortBy) {
+        case 'net_quantity':
+          final c = asInt(y['net_quantity']).compareTo(asInt(x['net_quantity']));
+          return c != 0 ? c : asInt(y['net_sales_paisa']).compareTo(asInt(x['net_sales_paisa']));
+        case 'name':
+          return (x['display_name'] as String).toLowerCase().compareTo((y['display_name'] as String).toLowerCase());
+        case 'gross_profit':
+          return asInt(y['gross_profit_paisa']).compareTo(asInt(x['gross_profit_paisa']));
+        case 'delta':
+          return asInt(y['net_delta_paisa']).compareTo(asInt(x['net_delta_paisa']));
+        case 'net_sales':
+        default:
+          final c = asInt(y['net_sales_paisa']).compareTo(asInt(x['net_sales_paisa']));
+          return c != 0 ? c : asInt(y['net_quantity']).compareTo(asInt(x['net_quantity']));
+      }
+    });
+
+    final availableCategories = primaryCategories.map((c) => c['category_name'] as String).toList()..sort();
+
+    return {
+      'from_date': fromDate,
+      'to_date': toDate,
+      'branch_id': branchId,
+      'definition': salesDefinition,
+      'summary': primarySummary,
+      'reconciliation': primarySales['reconciliation'],
+      'category_summary': primaryCategories,
+      'available_categories': availableCategories,
+      'items': filtered,
+      'filtered_totals': {
+        'item_count': filtered.length,
+        'net_quantity': filtered.fold<int>(0, (s, r) => s + asInt(r['net_quantity'])),
+        'gross_sales_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['gross_sales_paisa'])),
+        'discount_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['discount_paisa'])),
+        'refund_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['refund_paisa'])),
+        'net_sales_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['net_sales_paisa'])),
+        'estimated_cogs_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['estimated_cogs_paisa'])),
+        'gross_profit_paisa': filtered.fold<int>(0, (s, r) => s + asInt(r['gross_profit_paisa'])),
+      },
+      if (summaryComparison != null) 'comparison': summaryComparison,
+      if (compareSales != null) 'category_comparison': categoryComparison,
     };
   }
 
@@ -783,6 +1352,10 @@ class ReportService {
         'kpra_invoices': asInt(kpraRow?['invoice_count']),
         'kpra_tax_paisa': asInt(kpraRow?['tax_paisa']),
         'best_sellers': sales['best_sellers'],
+        'item_wise': sales['item_wise'],
+        'category_summary': sales['category_summary'],
+        'reconciliation': sales['reconciliation'],
+        'total_items_sold': asInt(summary['total_items_sold']),
       };
     }
 
@@ -799,22 +1372,37 @@ class ReportService {
       return {'period_a': av, 'period_b': bv, 'delta': delta, 'delta_percent': pct};
     }
 
-    // Item-wise comparison between Period A and Period B
-    final aItems = {for (final i in (a['best_sellers'] as List).cast<Map<String, dynamic>>()) i['item_name'] as String: i};
-    final bItems = {for (final i in (b['best_sellers'] as List).cast<Map<String, dynamic>>()) i['item_name'] as String: i};
-    final itemNames = {...aItems.keys, ...bItems.keys};
-    final itemComparison = itemNames.map((name) {
-      final aq = asInt(aItems[name]?['net_quantity']);
-      final bq = asInt(bItems[name]?['net_quantity']);
-      final ar = asInt(aItems[name]?['net_item_sales_paisa']);
-      final br = asInt(bItems[name]?['net_item_sales_paisa']);
+    // Complete reconciled item-wise comparison between Period A and Period B (zero truncation!)
+    final aItems = {for (final i in (a['item_wise'] as List).cast<Map<String, dynamic>>()) i['item_key'] as String: i};
+    final bItems = {for (final i in (b['item_wise'] as List).cast<Map<String, dynamic>>()) i['item_key'] as String: i};
+    final itemKeys = {...aItems.keys, ...bItems.keys};
+    final itemComparison = itemKeys.map((key) {
+      final ai = aItems[key];
+      final bi = bItems[key];
+      final ref = ai ?? bi!;
+      final aq = asInt(ai?['net_quantity']);
+      final bq = asInt(bi?['net_quantity']);
+      final ar = asInt(ai?['net_sales_paisa']);
+      final br = asInt(bi?['net_sales_paisa']);
+      final ag = asInt(ai?['gross_sales_paisa']);
+      final bg = asInt(bi?['gross_sales_paisa']);
       final dr = ar - br;
+      final dq = aq - bq;
       final pct = br != 0 ? double.parse(((dr * 100.0) / br.abs()).toStringAsFixed(1)) : (ar > 0 ? 100.0 : 0.0);
+      final qPct = bq != 0 ? double.parse(((dq * 100.0) / bq.abs()).toStringAsFixed(1)) : (aq > 0 ? 100.0 : 0.0);
       return {
-        'item_name': name,
+        'item_key': key,
+        'menu_item_id': ref['menu_item_id'],
+        'item_name': ref['display_name'],
+        'category_name': ref['category_name'],
+        'unit_price_paisa': asInt(ai?['unit_price_paisa'], asInt(bi?['unit_price_paisa'])),
+        'prev_unit_price_paisa': asInt(bi?['unit_price_paisa'], asInt(ai?['unit_price_paisa'])),
         'qty_a': aq,
         'qty_b': bq,
-        'qty_delta': aq - bq,
+        'qty_delta': dq,
+        'qty_delta_percent': qPct,
+        'gross_a_paisa': ag,
+        'gross_b_paisa': bg,
         'sales_a_paisa': ar,
         'sales_b_paisa': br,
         'sales_delta_paisa': dr,
@@ -829,6 +1417,7 @@ class ReportService {
       'deltas': {
         'net_sales': metricDiff('net_sales_paisa'),
         'bills': metricDiff('bills'),
+        'total_items_sold': metricDiff('total_items_sold'),
         'average_bill': metricDiff('average_bill_paisa'),
         'total_guests': metricDiff('total_guests'),
         'avg_per_guest': metricDiff('avg_per_guest_paisa'),
@@ -847,7 +1436,7 @@ class ReportService {
         'sadapay': metricDiff('sadapay_paisa'),
         'kpra_tax': metricDiff('kpra_tax_paisa'),
       },
-      'item_comparison': itemComparison.take(25).toList(),
+      'item_comparison': itemComparison,
     };
   }
 

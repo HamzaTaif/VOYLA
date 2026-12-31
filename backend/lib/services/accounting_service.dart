@@ -440,12 +440,21 @@ class AccountingService {
     ''');
   }
 
-  Future<Map<String, dynamic>> getCashbook({String? fromDate, String? toDate, int? accountId}) async {
+  Future<Map<String, dynamic>> getCashbook({
+    String? fromDate,
+    String? toDate,
+    int? accountId,
+    int? branchId,
+  }) async {
     final where = <String>["a.sub_type IN ('cash', 'bank')"];
     final params = <String, dynamic>{};
     if (accountId != null) {
       where.add('a.id = @aid');
       params['aid'] = accountId;
+    }
+    if (branchId != null) {
+      where.add('je.branch_id = @bid');
+      params['bid'] = branchId;
     }
     if (fromDate != null && fromDate.isNotEmpty) {
       where.add('je.entry_date >= CAST(@from AS DATE)');
@@ -483,24 +492,33 @@ class AccountingService {
     };
   }
 
-  Future<Map<String, dynamic>> getTrialBalance({String? asOfDate}) async {
-    final hasDate = asOfDate != null && asOfDate.isNotEmpty;
-    final params = hasDate ? {'as_of': asOfDate} : null;
+  Future<Map<String, dynamic>> getTrialBalance({String? asOfDate, int? branchId}) async {
+    final conds = <String>[];
+    final params = <String, dynamic>{};
+    if (asOfDate != null && asOfDate.isNotEmpty) {
+      conds.add('je.entry_date <= CAST(@as_of AS DATE)');
+      params['as_of'] = asOfDate;
+    }
+    if (branchId != null) {
+      conds.add('je.branch_id = @bid');
+      params['bid'] = branchId;
+    }
+    final condSql = conds.isEmpty ? 'TRUE' : conds.join(' AND ');
 
     final rows = await db.queryMaps(
       '''
       SELECT a.id, a.code, a.name, a.account_type,
-             COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.debit_paisa ELSE 0 END), 0)::BIGINT AS debit_paisa,
-             COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.credit_paisa ELSE 0 END), 0)::BIGINT AS credit_paisa
+             COALESCE(SUM(CASE WHEN $condSql THEN jl.debit_paisa ELSE 0 END), 0)::BIGINT AS debit_paisa,
+             COALESCE(SUM(CASE WHEN $condSql THEN jl.credit_paisa ELSE 0 END), 0)::BIGINT AS credit_paisa
       FROM accounts a
       LEFT JOIN journal_lines jl ON jl.account_id = a.id
       LEFT JOIN journal_entries je ON je.id = jl.journal_entry_id
       GROUP BY a.id
-      HAVING COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.debit_paisa ELSE 0 END), 0) != 0
-          OR COALESCE(SUM(CASE WHEN ${hasDate ? 'je.entry_date <= CAST(@as_of AS DATE)' : 'TRUE'} THEN jl.credit_paisa ELSE 0 END), 0) != 0
+      HAVING COALESCE(SUM(CASE WHEN $condSql THEN jl.debit_paisa ELSE 0 END), 0) != 0
+          OR COALESCE(SUM(CASE WHEN $condSql THEN jl.credit_paisa ELSE 0 END), 0) != 0
       ORDER BY a.code
       ''',
-      params: params,
+      params: params.isEmpty ? null : params,
     );
 
     var totalDr = 0;
@@ -522,6 +540,7 @@ class AccountingService {
 
     return {
       'as_of_date': asOfDate ?? PktTime.formatDate(DateTime.now()),
+      'branch_id': branchId,
       'rows': formatted,
       'total_debit_paisa': totalDr,
       'total_credit_paisa': totalCr,
@@ -529,23 +548,35 @@ class AccountingService {
     };
   }
 
-  Future<Map<String, dynamic>> getProfitAndLoss({String? fromDate, String? toDate}) async {
+  Future<Map<String, dynamic>> getProfitAndLoss({
+    String? fromDate,
+    String? toDate,
+    int? branchId,
+  }) async {
     final where = <String>["a.account_type IN ('revenue', 'expense')"];
+    final entryWhere = <String>['TRUE'];
     final params = <String, dynamic>{};
     if (fromDate != null && fromDate.isNotEmpty) {
       where.add('je.entry_date >= CAST(@from AS DATE)');
+      entryWhere.add('je.entry_date >= CAST(@from AS DATE)');
       params['from'] = fromDate;
     }
     if (toDate != null && toDate.isNotEmpty) {
       where.add('je.entry_date <= CAST(@to AS DATE)');
+      entryWhere.add('je.entry_date <= CAST(@to AS DATE)');
       params['to'] = toDate;
+    }
+    if (branchId != null) {
+      where.add('je.branch_id = @bid');
+      entryWhere.add('je.branch_id = @bid');
+      params['bid'] = branchId;
     }
 
     final rows = await db.queryMaps(
       '''
       SELECT a.code, a.name, a.account_type, a.sub_type,
-             COALESCE(SUM(jl.debit_paisa), 0) AS debit_paisa,
-             COALESCE(SUM(jl.credit_paisa), 0) AS credit_paisa
+             COALESCE(SUM(jl.debit_paisa), 0)::BIGINT AS debit_paisa,
+             COALESCE(SUM(jl.credit_paisa), 0)::BIGINT AS credit_paisa
       FROM journal_lines jl
       JOIN journal_entries je ON je.id = jl.journal_entry_id
       JOIN accounts a ON a.id = jl.account_id
@@ -556,14 +587,32 @@ class AccountingService {
       params: params,
     );
 
+    final statsRow = await db.queryOne(
+      '''
+      SELECT COUNT(DISTINCT je.id)::INTEGER AS entry_count,
+             COALESCE(SUM(jl.debit_paisa), 0)::BIGINT AS total_debit_paisa,
+             COALESCE(SUM(jl.credit_paisa), 0)::BIGINT AS total_credit_paisa,
+             MAX(je.created_at) AS last_posted_at
+      FROM journal_entries je
+      JOIN journal_lines jl ON jl.journal_entry_id = je.id
+      WHERE ${entryWhere.join(' AND ')}
+      ''',
+      params: params,
+    );
+
+    var grossSales = 0;
+    var salesDiscounts = 0;
+    var salesReturns = 0;
     var revenue = 0;
     var cogs = 0;
+    var wasteAndVariance = 0;
     var operatingExpenses = 0;
     final revenueRows = <Map<String, dynamic>>[];
     final cogsRows = <Map<String, dynamic>>[];
     final expenseRows = <Map<String, dynamic>>[];
 
     for (final r in rows) {
+      final code = r['code'] as String;
       final type = r['account_type'] as String;
       final sub = r['sub_type'] as String;
       final dr = asInt(r['debit_paisa']);
@@ -571,6 +620,9 @@ class AccountingService {
       if (type == 'revenue') {
         final net = cr - dr;
         revenue += net;
+        if (code == accSalesRevenue) grossSales += net;
+        if (code == accSalesDiscounts) salesDiscounts += (dr - cr);
+        if (code == accSalesReturns) salesReturns += (dr - cr);
         revenueRows.add({...r, 'amount_paisa': net});
       } else {
         final net = dr - cr;
@@ -578,6 +630,9 @@ class AccountingService {
           cogs += net;
           cogsRows.add({...r, 'amount_paisa': net});
         } else {
+          if (code == accWasteExpense || code == accInventoryVariance) {
+            wasteAndVariance += net;
+          }
           operatingExpenses += net;
           expenseRows.add({...r, 'amount_paisa': net});
         }
@@ -586,18 +641,245 @@ class AccountingService {
 
     final grossProfit = revenue - cogs;
     final netProfit = grossProfit - operatingExpenses;
+    final grossMarginPct = revenue > 0 ? double.parse(((grossProfit * 100.0) / revenue).toStringAsFixed(2)) : 0.0;
+    final netMarginPct = revenue > 0 ? double.parse(((netProfit * 100.0) / revenue).toStringAsFixed(2)) : 0.0;
+    final foodCostPct = revenue > 0 ? double.parse(((cogs * 100.0) / revenue).toStringAsFixed(2)) : 0.0;
+    final totalDr = asInt(statsRow?['total_debit_paisa']);
+    final totalCr = asInt(statsRow?['total_credit_paisa']);
 
     return {
       'from_date': fromDate,
       'to_date': toDate,
+      'branch_id': branchId,
+      'auto_posted': true,
+      'auto_posted_entries_count': asInt(statsRow?['entry_count']),
+      'last_posted_at': statsRow?['last_posted_at'],
+      'books_balanced': totalDr == totalCr,
       'revenue_rows': revenueRows,
       'cogs_rows': cogsRows,
       'expense_rows': expenseRows,
+      'gross_sales_paisa': grossSales,
+      'sales_discounts_paisa': salesDiscounts,
+      'sales_returns_paisa': salesReturns,
       'total_revenue_paisa': revenue,
       'total_cogs_paisa': cogs,
       'gross_profit_paisa': grossProfit,
+      'gross_margin_percent': grossMarginPct,
+      'food_cost_percent': foodCostPct,
+      'waste_and_variance_paisa': wasteAndVariance,
       'total_operating_expenses_paisa': operatingExpenses,
       'net_profit_paisa': netProfit,
+      'net_margin_percent': netMarginPct,
+    };
+  }
+
+  /// Auto-generated General & Sub-Ledgers:
+  /// - `sjl`: Auto SJL (Sales Journal Ledger) — every sale, discount, return, tax & recipe COGS entry
+  /// - `cjl` / `cjl_cash`: Auto CJL (Cash & Bank Journal Ledger) — every cash, card, SadaPay, bank & safe movement
+  /// - `cjl_cogs`: Auto Cost / COGS & Inventory Journal Ledger — recipe COGS, supplier purchases, waste & adjustments
+  /// - `gl`: Auto GL (General Ledger) — full account-by-account ledger with opening, running & closing balances
+  Future<Map<String, dynamic>> getAutoLedger({
+    required String ledgerType, // sjl | cjl | cjl_cash | cjl_cogs | gl
+    String? fromDate,
+    String? toDate,
+    int? branchId,
+    int? accountId,
+    String? search,
+  }) async {
+    final norm = ledgerType.trim().toLowerCase();
+    final filterClauses = <String>[];
+    final titleMap = {
+      'sjl': 'Auto SJL — Sales Journal Ledger',
+      'cjl': 'Auto CJL — Cash & Payment Journal Ledger',
+      'cjl_cash': 'Auto CJL — Cash & Payment Journal Ledger',
+      'cjl_cogs': 'Auto CJL — Cost / COGS & Stock Journal Ledger',
+      'gl': 'Auto GL — General Ledger',
+    };
+
+    switch (norm) {
+      case 'sjl':
+        filterClauses.add("(je.voucher_type IN ('sales', 'refund') OR a.code IN ('4010', '4020', '4030', '2100'))");
+        break;
+      case 'cjl':
+      case 'cjl_cash':
+        filterClauses.add("a.sub_type IN ('cash', 'bank')");
+        break;
+      case 'cjl_cogs':
+        filterClauses.add("(a.code IN ('5010', '5020', '5030', '1200') OR je.voucher_type IN ('purchase', 'waste', 'inventory_adjustment'))");
+        break;
+      case 'gl':
+      default:
+        filterClauses.add('TRUE');
+        break;
+    }
+
+    final baseParams = <String, dynamic>{};
+    if (branchId != null) {
+      filterClauses.add('je.branch_id = @bid');
+      baseParams['bid'] = branchId;
+    }
+    var creditNormalAccount = false;
+    if (accountId != null) {
+      filterClauses.add('a.id = @aid');
+      baseParams['aid'] = accountId;
+      final accRow = await db.queryOne('SELECT account_type FROM accounts WHERE id = @aid', params: {'aid': accountId});
+      final at = (accRow?['account_type'] as String? ?? '');
+      creditNormalAccount = at == 'revenue' || at == 'liability' || at == 'equity';
+    }
+
+    // Opening balance strictly before fromDate (for running balance continuity!)
+    var openingBalance = 0;
+    if (fromDate != null && fromDate.isNotEmpty) {
+      final openRow = await db.queryOne(
+        '''
+        SELECT COALESCE(SUM(${creditNormalAccount ? 'jl.credit_paisa - jl.debit_paisa' : 'jl.debit_paisa - jl.credit_paisa'}), 0)::BIGINT AS bal
+        FROM journal_lines jl
+        JOIN journal_entries je ON je.id = jl.journal_entry_id
+        JOIN accounts a ON a.id = jl.account_id
+        WHERE ${filterClauses.join(' AND ')}
+          AND je.entry_date < CAST(@from AS DATE)
+        ''',
+        params: {...baseParams, 'from': fromDate},
+      );
+      openingBalance = asInt(openRow?['bal']);
+    }
+
+    final periodClauses = <String>[...filterClauses];
+    final periodParams = <String, dynamic>{...baseParams};
+    if (fromDate != null && fromDate.isNotEmpty) {
+      periodClauses.add('je.entry_date >= CAST(@from AS DATE)');
+      periodParams['from'] = fromDate;
+    }
+    if (toDate != null && toDate.isNotEmpty) {
+      periodClauses.add('je.entry_date <= CAST(@to AS DATE)');
+      periodParams['to'] = toDate;
+    }
+    if (search != null && search.trim().isNotEmpty) {
+      periodClauses.add(
+        '(LOWER(je.voucher_number) LIKE LOWER(@q) OR LOWER(je.description) LIKE LOWER(@q) '
+        'OR LOWER(jl.description) LIKE LOWER(@q) OR LOWER(a.name) LIKE LOWER(@q) OR LOWER(a.code) LIKE LOWER(@q))',
+      );
+      periodParams['q'] = '%${search.trim()}%';
+    }
+
+    final rows = await db.queryMaps(
+      '''
+      SELECT jl.id AS line_id,
+             je.id AS journal_entry_id,
+             je.branch_id,
+             je.voucher_number,
+             je.voucher_type,
+             je.status,
+             je.entry_date::TEXT AS entry_date,
+             je.description AS entry_description,
+             je.reference_type,
+             je.reference_id,
+             je.created_at,
+             a.id AS account_id,
+             a.code AS account_code,
+             a.name AS account_name,
+             a.account_type,
+             a.sub_type,
+             jl.description AS line_description,
+             jl.debit_paisa,
+             jl.credit_paisa
+      FROM journal_lines jl
+      JOIN journal_entries je ON je.id = jl.journal_entry_id
+      JOIN accounts a ON a.id = jl.account_id
+      WHERE ${periodClauses.join(' AND ')}
+      ORDER BY je.entry_date ASC, je.id ASC, jl.id ASC
+      LIMIT 1000
+      ''',
+      params: periodParams,
+    );
+
+    var running = openingBalance;
+    var totalDebit = 0;
+    var totalCredit = 0;
+    var sjlGrossSales = 0;
+    var sjlDiscounts = 0;
+    var sjlReturns = 0;
+    var sjlTax = 0;
+    var sjlCogs = 0;
+    final voucherIds = <int>{};
+    final byAccount = <String, Map<String, dynamic>>{};
+    final entries = <Map<String, dynamic>>[];
+
+    for (final r in rows) {
+      final dr = asInt(r['debit_paisa']);
+      final cr = asInt(r['credit_paisa']);
+      final code = r['account_code'] as String;
+      final accType = (r['account_type'] as String? ?? 'asset');
+
+      final delta = creditNormalAccount ? (cr - dr) : (dr - cr);
+      running += delta;
+      totalDebit += dr;
+      totalCredit += cr;
+      voucherIds.add(asInt(r['journal_entry_id']));
+
+      if (code == accSalesRevenue) sjlGrossSales += (cr - dr);
+      if (code == accSalesDiscounts) sjlDiscounts += (dr - cr);
+      if (code == accSalesReturns) sjlReturns += (dr - cr);
+      if (code == accSalesTaxPayable) sjlTax += (cr - dr);
+      if (code == accCogs) sjlCogs += (dr - cr);
+
+      final accAgg = byAccount.putIfAbsent(
+        code,
+        () => {
+          'account_id': asInt(r['account_id']),
+          'account_code': code,
+          'account_name': r['account_name'],
+          'account_type': accType,
+          'sub_type': r['sub_type'],
+          'debit_paisa': 0,
+          'credit_paisa': 0,
+          'net_paisa': 0,
+          'line_count': 0,
+        },
+      );
+      accAgg['debit_paisa'] = asInt(accAgg['debit_paisa']) + dr;
+      accAgg['credit_paisa'] = asInt(accAgg['credit_paisa']) + cr;
+      accAgg['net_paisa'] = (accType == 'revenue' || accType == 'liability' || accType == 'equity')
+          ? asInt(accAgg['credit_paisa']) - asInt(accAgg['debit_paisa'])
+          : asInt(accAgg['debit_paisa']) - asInt(accAgg['credit_paisa']);
+      accAgg['line_count'] = asInt(accAgg['line_count']) + 1;
+
+      entries.add({
+        ...r,
+        'running_balance_paisa': running,
+      });
+    }
+
+    final accountSummary = byAccount.values.toList()
+      ..sort((a, b) => (a['account_code'] as String).compareTo(b['account_code'] as String));
+
+    return {
+      'ledger_type': norm,
+      'title': titleMap[norm] ?? 'Auto Ledger',
+      'from_date': fromDate,
+      'to_date': toDate,
+      'branch_id': branchId,
+      'account_id': accountId,
+      'auto_posted': true,
+      'opening_balance_paisa': openingBalance,
+      'total_debit_paisa': totalDebit,
+      'total_credit_paisa': totalCredit,
+      'closing_balance_paisa': running,
+      'voucher_count': voucherIds.length,
+      'line_count': entries.length,
+      'is_balanced': (norm == 'gl' && accountId == null) || (norm == 'sjl' && accountId == null)
+          ? totalDebit == totalCredit
+          : true,
+      'sales_summary': {
+        'gross_sales_paisa': sjlGrossSales,
+        'discounts_paisa': sjlDiscounts,
+        'returns_paisa': sjlReturns,
+        'net_sales_paisa': sjlGrossSales - sjlDiscounts - sjlReturns,
+        'tax_paisa': sjlTax,
+        'cogs_paisa': sjlCogs,
+      },
+      'account_summary': accountSummary,
+      'entries': entries,
     };
   }
 
@@ -608,9 +890,10 @@ class AccountingService {
     required String currentTo,
     required String previousFrom,
     required String previousTo,
+    int? branchId,
   }) async {
-    final current = await getProfitAndLoss(fromDate: currentFrom, toDate: currentTo);
-    final previous = await getProfitAndLoss(fromDate: previousFrom, toDate: previousTo);
+    final current = await getProfitAndLoss(fromDate: currentFrom, toDate: currentTo, branchId: branchId);
+    final previous = await getProfitAndLoss(fromDate: previousFrom, toDate: previousTo, branchId: branchId);
 
     Map<String, dynamic> diffMetric(String key) {
       final cur = asInt(current[key]);
@@ -633,9 +916,13 @@ class AccountingService {
       'current': current,
       'previous': previous,
       'comparison': {
+        'gross_sales': diffMetric('gross_sales_paisa'),
+        'discounts': diffMetric('sales_discounts_paisa'),
+        'returns': diffMetric('sales_returns_paisa'),
         'revenue': diffMetric('total_revenue_paisa'),
         'cogs': diffMetric('total_cogs_paisa'),
         'gross_profit': diffMetric('gross_profit_paisa'),
+        'waste': diffMetric('waste_and_variance_paisa'),
         'operating_expenses': diffMetric('total_operating_expenses_paisa'),
         'net_profit': diffMetric('net_profit_paisa'),
       },

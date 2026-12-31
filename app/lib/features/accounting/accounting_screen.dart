@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:viola_shared/viola_shared.dart';
+import '../../core/files/save_file.dart';
 import '../../core/format/labels.dart';
 import '../../core/state/app_state.dart';
 import '../../core/theme/viola_theme.dart';
 import '../../core/widgets/common_widgets.dart';
+import '../../core/widgets/date_range_bar.dart';
 import '../../core/widgets/period_comparison_panel.dart';
 import '../inventory/section_layout.dart';
 import '../tables/screen_controls.dart' show showViolaForm;
@@ -34,7 +36,7 @@ const Map<String, String> _voucherLabels = {
 
 String _voucherLabel(dynamic code) => _voucherLabels[code?.toString() ?? ''] ?? prettyCode(code);
 
-const _sectionIds = ['pnl', 'expenses', 'journals', 'cashbook', 'payables', 'trial', 'coa'];
+const _sectionIds = ['pnl', 'auto_ledgers', 'expenses', 'journals', 'cashbook', 'payables', 'trial', 'coa'];
 
 class _AccountingScreenState extends State<AccountingScreen> {
   List<Map<String, dynamic>> _accounts = [];
@@ -44,17 +46,31 @@ class _AccountingScreenState extends State<AccountingScreen> {
   Map<String, dynamic>? _aging;
   Map<String, dynamic>? _trialBalance;
   Map<String, dynamic>? _pnl;
+  Map<String, dynamic>? _autoLedger;
   bool _loading = true;
   bool _refreshing = false;
   bool _reloadQueued = false;
+  bool _loadingLedger = false;
+  bool _exporting = false;
   String? _loadError;
   DateTime? _updatedAt;
 
   String _section = 'pnl';
-  String _period = 'month'; // month | 30d | all
+  String _period = 'month'; // today | 7d | month | 30d | all | custom
+  String? _customFrom;
+  String? _customTo;
+
+  // Auto SJL / CJL / GL Ledger filters
+  String _ledgerType = 'sjl'; // sjl | cjl_cash | cjl_cogs | gl
+  DateRangeValue _ledgerRange = DateRangeValue.lastDays(30);
+  bool _ledgerAllTime = false;
+  int? _ledgerAccountId;
+  final TextEditingController _ledgerSearch = TextEditingController();
+
   final TextEditingController _journalSearch = TextEditingController();
 
   int _lastTick = 0;
+  int _lastBranchId = 0;
   int _lastNavId = -1;
   bool _wasActive = true;
   Timer? _tickDebounce;
@@ -67,6 +83,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
   void initState() {
     super.initState();
     _lastTick = widget.state.realtimeTick;
+    _lastBranchId = widget.state.activeBranchId;
     widget.state.addListener(_onStateChanged);
     widget.state.navRequest.addListener(_onNavRequest);
     final pending = widget.state.navRequest.value;
@@ -92,11 +109,19 @@ class _AccountingScreenState extends State<AccountingScreen> {
     widget.state.removeListener(_onStateChanged);
     widget.state.navRequest.removeListener(_onNavRequest);
     _journalSearch.dispose();
+    _ledgerSearch.dispose();
     super.dispose();
   }
 
   void _onStateChanged() {
     if (!mounted) return;
+    if (widget.state.activeBranchId != _lastBranchId) {
+      _lastBranchId = widget.state.activeBranchId;
+      _lastTick = widget.state.realtimeTick;
+      _tickDebounce?.cancel();
+      _load(silent: true);
+      return;
+    }
     final tick = widget.state.realtimeTick;
     if (tick != _lastTick) {
       _lastTick = tick;
@@ -120,10 +145,16 @@ class _AccountingScreenState extends State<AccountingScreen> {
   (String?, String?) get _periodRange {
     final today = todayPkt();
     switch (_period) {
+      case 'today':
+        return (today, today);
+      case '7d':
+        return (shiftDay(today, -6), today);
       case 'month':
         return ('${today.substring(0, 7)}-01', today);
       case '30d':
         return (shiftDay(today, -29), today);
+      case 'custom':
+        return (_customFrom ?? today, _customTo ?? today);
       default:
         return (null, null);
     }
@@ -131,8 +162,24 @@ class _AccountingScreenState extends State<AccountingScreen> {
 
   String get _pnlQuery {
     final (from, to) = _periodRange;
-    if (from == null) return '';
-    return '?from_date=$from&to_date=$to';
+    final parts = <String>[
+      'branch_id=${widget.state.activeBranchId}',
+      if (from != null) 'from_date=$from',
+      if (to != null) 'to_date=$to',
+    ];
+    return '?${parts.join('&')}';
+  }
+
+  String get _autoLedgerQuery {
+    final parts = <String>[
+      'type=$_ledgerType',
+      'branch_id=${widget.state.activeBranchId}',
+      if (!_ledgerAllTime) 'from_date=${_ledgerRange.from}',
+      if (!_ledgerAllTime) 'to_date=${_ledgerRange.to}',
+      if (_ledgerAccountId != null) 'account_id=$_ledgerAccountId',
+      if (_ledgerSearch.text.trim().isNotEmpty) 'q=${Uri.encodeQueryComponent(_ledgerSearch.text.trim())}',
+    ];
+    return '?${parts.join('&')}';
   }
 
   Future<void> _load({bool silent = false}) async {
@@ -148,14 +195,16 @@ class _AccountingScreenState extends State<AccountingScreen> {
     });
     try {
       final api = widget.state.api;
+      final bid = widget.state.activeBranchId;
       final r = await Future.wait([
         api.get('/api/accounting/accounts'),
         api.get('/api/accounting/journals'),
         api.get('/api/accounting/expenses'),
-        api.get('/api/accounting/cashbook'),
+        api.get('/api/accounting/cashbook?branch_id=$bid'),
         api.get('/api/accounting/payables-aging'),
-        api.get('/api/accounting/trial-balance'),
+        api.get('/api/accounting/trial-balance?branch_id=$bid'),
         api.get('/api/accounting/profit-loss$_pnlQuery'),
+        api.get('/api/accounting/auto-ledger$_autoLedgerQuery'),
       ]);
       _accounts = (r[0]['accounts'] as List? ?? []).cast<Map<String, dynamic>>();
       _journals = (r[1]['journals'] as List? ?? []).cast<Map<String, dynamic>>();
@@ -164,6 +213,7 @@ class _AccountingScreenState extends State<AccountingScreen> {
       _aging = r[4];
       _trialBalance = r[5];
       _pnl = r[6];
+      _autoLedger = r[7];
       _updatedAt = DateTime.now();
       _loadError = null;
     } catch (e) {
@@ -192,6 +242,44 @@ class _AccountingScreenState extends State<AccountingScreen> {
       if (mounted) setState(() => _pnl = p);
     } catch (e) {
       if (mounted) showToast(context, 'Could not load profit and loss. $e', isError: true);
+    }
+  }
+
+  Future<void> _loadAutoLedgerOnly() async {
+    setState(() => _loadingLedger = true);
+    try {
+      final l = await widget.state.api.get('/api/accounting/auto-ledger$_autoLedgerQuery');
+      if (mounted) setState(() => _autoLedger = l);
+    } catch (e) {
+      if (mounted) showToast(context, 'Could not load auto ledger. $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _loadingLedger = false);
+    }
+  }
+
+  Future<void> _exportPnlExcel() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await widget.state.api.getBytes('/api/accounting/profit-loss/export.xlsx$_pnlQuery');
+      final msg = await saveBytesAs('viola_auto_pnl_${todayPkt()}.xlsx', bytes);
+      if (mounted && msg != null) showToast(context, msg);
+    } catch (e) {
+      if (mounted) showToast(context, 'Export failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _exportAutoLedgerExcel() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await widget.state.api.getBytes('/api/accounting/auto-ledger/export.xlsx$_autoLedgerQuery');
+      final msg = await saveBytesAs('viola_auto_${_ledgerType}_${todayPkt()}.xlsx', bytes);
+      if (mounted && msg != null) showToast(context, msg);
+    } catch (e) {
+      if (mounted) showToast(context, 'Export failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
     }
   }
 
@@ -462,7 +550,8 @@ class _AccountingScreenState extends State<AccountingScreen> {
   }
 
   static const _options = [
-    SectionOption('pnl', 'Profit and loss', Icons.trending_up_outlined),
+    SectionOption('pnl', 'Auto P&L (Profit & Loss)', Icons.trending_up_outlined),
+    SectionOption('auto_ledgers', 'Auto SJL / CJL / GL', Icons.auto_stories_outlined),
     SectionOption('expenses', 'Expenses', Icons.receipt_long_outlined),
     SectionOption('journals', 'Journal entries', Icons.book_outlined),
     SectionOption('cashbook', 'Cashbook', Icons.account_balance_wallet_outlined),
@@ -481,8 +570,8 @@ class _AccountingScreenState extends State<AccountingScreen> {
         Padding(
           padding: EdgeInsets.fromLTRB(gutter, ViolaSpace.s16, gutter, ViolaSpace.s8),
           child: PageHeader(
-            title: 'Profit and expenses',
-            subtitle: updated ?? 'Profit, expenses, cash and the ledger',
+            title: 'Auto P&L, Ledgers & Expenses',
+            subtitle: updated ?? 'Auto-posted P&L, Sales/Cash/Cost Journal Ledgers (SJL/CJL/GL) & expenses',
             actions: [
               if (_canPost)
                 OutlinedButton.icon(
@@ -528,6 +617,8 @@ class _AccountingScreenState extends State<AccountingScreen> {
 
   Widget _body(double gutter) {
     switch (_section) {
+      case 'auto_ledgers':
+        return _buildAutoLedgers(gutter);
       case 'expenses':
         return _buildExpenses(gutter);
       case 'journals':
@@ -584,7 +675,48 @@ class _AccountingScreenState extends State<AccountingScreen> {
   Text _hdr(String t, {bool right = false}) =>
       Text(t, textAlign: right ? TextAlign.right : TextAlign.left, style: ViolaType.caption12Semi);
 
-  // ---------------------------------------------------------------- profit and loss
+  Future<void> _pickPnlCustomRange() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 3),
+      lastDate: now,
+    );
+    if (picked == null) return;
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    setState(() {
+      _period = 'custom';
+      _customFrom = fmt(picked.start);
+      _customTo = fmt(picked.end);
+    });
+    _loadPnlOnly();
+  }
+
+  Widget _miniKpi(String label, String value, {String? sub, Color? valueColor}) {
+    return Container(
+      padding: const EdgeInsets.all(ViolaSpace.s12),
+      decoration: BoxDecoration(
+        color: ViolaColors.surface,
+        borderRadius: BorderRadius.circular(ViolaRadius.md),
+        border: Border.all(color: ViolaColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: ViolaType.caption12Semi),
+          const SizedBox(height: 4),
+          Text(value, style: ViolaType.amount16(color: valueColor ?? ViolaColors.ink)),
+          if (sub != null && sub.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(sub, style: ViolaType.caption12),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------- auto profit and loss
 
   Widget _buildPnl(double gutter) {
     final pnl = _pnl ?? {};
@@ -592,54 +724,151 @@ class _AccountingScreenState extends State<AccountingScreen> {
     final cogsRows = (pnl['cogs_rows'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final expRows = (pnl['expense_rows'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final (from, to) = _periodRange;
-    final range = from == null ? 'All time' : '${formatDay(from)} to ${formatDay(to)}';
+    final range = from == null ? 'All time' : (from == to ? formatDay(from) : '${formatDay(from)} to ${formatDay(to)}');
+    final balanced = pnl['books_balanced'] != false;
+    final entriesCount = toInt(pnl['auto_posted_entries_count']);
+    final netProfit = toInt(pnl['net_profit_paisa']);
 
-    Widget line(String label, dynamic paisa, {bool strong = false}) => Padding(
+    Widget line(String label, dynamic paisa, {bool strong = false, String? note}) => Padding(
           padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
           child: Row(
             children: [
-              Expanded(child: Text(label, style: strong ? ViolaType.body14Bold : ViolaType.body14)),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label, style: strong ? ViolaType.body14Bold : ViolaType.body14),
+                    if (note != null) Text(note, style: ViolaType.caption12),
+                  ],
+                ),
+              ),
               const SizedBox(width: ViolaSpace.s12),
               Text(formatPkr(paisa), style: strong ? ViolaType.amount16() : ViolaType.amount14(bold: false)),
             ],
           ),
         );
 
-    final phone = isPhoneWidth(context);
     final periodDropdown = DropdownButtonFormField<String>(
       initialValue: _period,
       isExpanded: true,
       decoration: const InputDecoration(labelText: 'Period'),
       items: const [
+        DropdownMenuItem(value: 'today', child: Text('Today')),
+        DropdownMenuItem(value: '7d', child: Text('Last 7 days')),
         DropdownMenuItem(value: 'month', child: Text('This month')),
         DropdownMenuItem(value: '30d', child: Text('Last 30 days')),
         DropdownMenuItem(value: 'all', child: Text('All time')),
+        DropdownMenuItem(value: 'custom', child: Text('Custom dates')),
       ],
       onChanged: (v) {
-        if (v == null || v == _period) return;
+        if (v == null) return;
+        if (v == 'custom') {
+          _pickPnlCustomRange();
+          return;
+        }
+        if (v == _period) return;
         setState(() => _period = v);
         _loadPnlOnly();
       },
     );
+
     return ListView(
       key: const PageStorageKey('acc-pnl'),
       padding: _pad(gutter),
       children: [
-        if (phone) ...[
-          periodDropdown,
-          if (range.isNotEmpty) ...[
-            const SizedBox(height: ViolaSpace.s8),
-            Text(range, style: ViolaType.caption12),
+        Wrap(
+          spacing: ViolaSpace.s12,
+          runSpacing: ViolaSpace.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(width: 210, child: periodDropdown),
+            OutlinedButton.icon(
+              onPressed: _pickPnlCustomRange,
+              icon: const Icon(Icons.date_range_outlined, size: 18),
+              label: const Text('Custom dates'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _exporting ? null : _exportPnlExcel,
+              icon: const Icon(Icons.download_outlined, size: 18),
+              label: Text(_exporting ? 'Exporting…' : 'Export Auto P&L (.xlsx)'),
+            ),
+            Text(range, style: ViolaType.body14Semi),
           ],
-        ] else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+        Container(
+          padding: const EdgeInsets.all(ViolaSpace.s12),
+          decoration: BoxDecoration(
+            color: balanced ? ViolaColors.successBg : ViolaColors.dangerBg,
+            borderRadius: BorderRadius.circular(ViolaRadius.md),
+            border: Border.all(color: balanced ? ViolaColors.successBorder : ViolaColors.dangerBorder),
+          ),
+          child: Row(
             children: [
-              SizedBox(width: 220, child: periodDropdown),
-              const SizedBox(width: ViolaSpace.s12),
-              Expanded(child: Text(range, style: ViolaType.caption12)),
+              Icon(
+                balanced ? Icons.bolt_outlined : Icons.warning_amber_outlined,
+                color: balanced ? ViolaColors.success : ViolaColors.danger,
+                size: 20,
+              ),
+              const SizedBox(width: ViolaSpace.s8),
+              Expanded(
+                child: Text(
+                  balanced
+                      ? 'Auto P&L Live: automatically generated from $entriesCount double-entry voucher(s) (sales, COGS, waste, petty cash & expenses). Books balanced.'
+                      : 'Ledger check flagged an imbalance — inspect Trial Balance.',
+                  style: ViolaType.caption12Semi.copyWith(color: balanced ? ViolaColors.success : ViolaColors.danger),
+                ),
+              ),
             ],
           ),
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+        LayoutBuilder(
+          builder: (context, c) {
+            final cols = c.maxWidth >= 900 ? 4 : (c.maxWidth >= 540 ? 2 : 1);
+            final w = (c.maxWidth - (cols - 1) * ViolaSpace.s12) / cols;
+            return Wrap(
+              spacing: ViolaSpace.s12,
+              runSpacing: ViolaSpace.s12,
+              children: [
+                SizedBox(
+                  width: w,
+                  child: _miniKpi(
+                    'Net Revenue',
+                    formatPkr(pnl['total_revenue_paisa']),
+                    sub: 'Gross ${formatPkr(pnl['gross_sales_paisa'])}',
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _miniKpi(
+                    'COGS (Recipes)',
+                    formatPkr(pnl['total_cogs_paisa']),
+                    sub: 'Food cost ${toDouble(pnl['food_cost_percent']).toStringAsFixed(1)}%',
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _miniKpi(
+                    'Gross Profit',
+                    formatPkr(pnl['gross_profit_paisa']),
+                    sub: 'Margin ${toDouble(pnl['gross_margin_percent']).toStringAsFixed(1)}%',
+                    valueColor: ViolaColors.primary,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _miniKpi(
+                    'Net Profit (Munafa)',
+                    formatPkr(netProfit),
+                    sub: 'Net margin ${toDouble(pnl['net_margin_percent']).toStringAsFixed(1)}%',
+                    valueColor: netProfit >= 0 ? ViolaColors.success : ViolaColors.danger,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
         const SizedBox(height: ViolaSpace.s12),
         PeriodComparisonPanel(
           state: widget.state,
@@ -648,25 +877,348 @@ class _AccountingScreenState extends State<AccountingScreen> {
         ),
         const SizedBox(height: ViolaSpace.s12),
         ViolaPanel(
-          title: 'Summary',
+          title: 'Auto P&L Statement ($range)',
           child: Column(
             children: [
-              line('Revenue', pnl['total_revenue_paisa']),
-              line('Cost of goods sold', pnl['total_cogs_paisa']),
+              line('Gross Food & Beverage Sales', pnl['gross_sales_paisa']),
+              if (toInt(pnl['sales_discounts_paisa']) != 0)
+                line('Less: Sales Discounts & Promos', -toInt(pnl['sales_discounts_paisa'])),
+              if (toInt(pnl['sales_returns_paisa']) != 0)
+                line('Less: Sales Returns & Refunds', -toInt(pnl['sales_returns_paisa'])),
               const Divider(),
-              line('Gross profit', pnl['gross_profit_paisa'], strong: true),
-              line('Operating expenses', pnl['total_operating_expenses_paisa']),
+              line('Net Revenue', pnl['total_revenue_paisa'], strong: true),
+              line(
+                'Less: Cost of Goods Sold (Recipe COGS)',
+                pnl['total_cogs_paisa'],
+                note: '${toDouble(pnl['food_cost_percent']).toStringAsFixed(1)}% of net revenue',
+              ),
               const Divider(),
-              line('Net profit', pnl['net_profit_paisa'], strong: true),
+              line(
+                'Gross Profit',
+                pnl['gross_profit_paisa'],
+                strong: true,
+                note: 'Gross margin ${toDouble(pnl['gross_margin_percent']).toStringAsFixed(1)}%',
+              ),
+              if (toInt(pnl['waste_and_variance_paisa']) != 0)
+                line('Kitchen Waste & Stock Variance (incl. in OpEx)', pnl['waste_and_variance_paisa']),
+              line('Less: Total Operating Expenses', pnl['total_operating_expenses_paisa']),
+              const Divider(),
+              line(
+                'Net Profit (Munafa)',
+                pnl['net_profit_paisa'],
+                strong: true,
+                note: 'Net margin ${toDouble(pnl['net_margin_percent']).toStringAsFixed(1)}%',
+              ),
             ],
           ),
         ),
         const SizedBox(height: ViolaSpace.s12),
-        _pnlSection('Revenue', revRows),
+        _pnlSection('Revenue Accounts', revRows),
         const SizedBox(height: ViolaSpace.s12),
-        _pnlSection('Cost of goods sold', cogsRows),
+        _pnlSection('Cost of Goods Sold (COGS)', cogsRows),
         const SizedBox(height: ViolaSpace.s12),
-        _pnlSection('Operating expenses', expRows),
+        _pnlSection('Operating Expenses & Waste', expRows),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------- auto SJL / CJL / GL ledgers
+
+  Widget _buildAutoLedgers(double gutter) {
+    final phone = isPhoneWidth(context);
+    final ledger = _autoLedger ?? {};
+    final entries = (ledger['entries'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>().reversed.toList();
+    final accSummary = (ledger['account_summary'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final salesSm = (ledger['sales_summary'] as Map<String, dynamic>?) ?? const {};
+    final balanced = ledger['is_balanced'] != false;
+
+    const ledgerTabs = [
+      ('sjl', 'Auto SJL (Sales Journal Ledger)'),
+      ('cjl_cash', 'Auto CJL (Cash & Payment Ledger)'),
+      ('cjl_cogs', 'Auto CJL (COGS & Stock Cost Ledger)'),
+      ('gl', 'Auto GL (General Ledger)'),
+    ];
+
+    return ListView(
+      key: const PageStorageKey('acc-auto-ledgers'),
+      padding: _pad(gutter),
+      children: [
+        Wrap(
+          spacing: ViolaSpace.s8,
+          runSpacing: ViolaSpace.s8,
+          children: [
+            for (final (id, label) in ledgerTabs)
+              ChoiceChip(
+                label: Text(label),
+                selected: _ledgerType == id,
+                onSelected: (_) {
+                  setState(() {
+                    _ledgerType = id;
+                    if (id != 'gl') _ledgerAccountId = null;
+                  });
+                  _loadAutoLedgerOnly();
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+        Wrap(
+          spacing: ViolaSpace.s8,
+          runSpacing: ViolaSpace.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            DateRangeBar(
+              value: _ledgerRange,
+              onChanged: (r) {
+                setState(() {
+                  _ledgerRange = r;
+                  _ledgerAllTime = false;
+                });
+                _loadAutoLedgerOnly();
+              },
+            ),
+            FilterChip(
+              label: const Text('All time'),
+              selected: _ledgerAllTime,
+              onSelected: (v) {
+                setState(() => _ledgerAllTime = v);
+                _loadAutoLedgerOnly();
+              },
+            ),
+            OutlinedButton.icon(
+              onPressed: _exporting ? null : _exportAutoLedgerExcel,
+              icon: const Icon(Icons.download_outlined, size: 18),
+              label: Text(_exporting ? 'Exporting…' : 'Export Excel'),
+            ),
+          ],
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+        Wrap(
+          spacing: ViolaSpace.s12,
+          runSpacing: ViolaSpace.s8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            SizedBox(
+              width: phone ? double.infinity : 300,
+              child: DropdownButtonFormField<int?>(
+                initialValue: _ledgerAccountId,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: 'Filter by Account (optional)'),
+                items: [
+                  const DropdownMenuItem<int?>(value: null, child: Text('All accounts in this ledger')),
+                  for (final a in _accounts)
+                    DropdownMenuItem<int?>(
+                      value: toInt(a['id']),
+                      child: Text('${a['code']}  ${a['name']}', overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) {
+                  setState(() => _ledgerAccountId = v);
+                  _loadAutoLedgerOnly();
+                },
+              ),
+            ),
+            SizedBox(
+              width: phone ? double.infinity : 300,
+              child: TextField(
+                controller: _ledgerSearch,
+                onSubmitted: (_) => _loadAutoLedgerOnly(),
+                decoration: InputDecoration(
+                  labelText: 'Search voucher #, invoice, or account',
+                  prefixIcon: const Icon(Icons.search_outlined, size: 20),
+                  suffixIcon: IconButton(
+                    tooltip: 'Apply search',
+                    icon: Icon(_ledgerSearch.text.isEmpty ? Icons.arrow_forward : Icons.close_outlined, size: 18),
+                    onPressed: () {
+                      if (_ledgerSearch.text.isNotEmpty) {
+                        _ledgerSearch.clear();
+                      }
+                      _loadAutoLedgerOnly();
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_loadingLedger)
+          const Padding(
+            padding: EdgeInsets.only(top: ViolaSpace.s8),
+            child: LinearProgressIndicator(minHeight: 2, color: ViolaColors.primary),
+          ),
+        const SizedBox(height: ViolaSpace.s12),
+        LayoutBuilder(
+          builder: (context, c) {
+            final cols = c.maxWidth >= 900 ? 4 : (c.maxWidth >= 540 ? 2 : 1);
+            final w = (c.maxWidth - (cols - 1) * ViolaSpace.s12) / cols;
+            if (_ledgerType == 'sjl' && _ledgerAccountId == null) {
+              return Wrap(
+                spacing: ViolaSpace.s12,
+                runSpacing: ViolaSpace.s12,
+                children: [
+                  SizedBox(width: w, child: _miniKpi('SJL Gross Sales', formatPkr(salesSm['gross_sales_paisa']), sub: '${toInt(ledger['voucher_count'])} sales vouchers')),
+                  SizedBox(width: w, child: _miniKpi('Discounts & Returns', formatPkr(toInt(salesSm['discounts_paisa']) + toInt(salesSm['returns_paisa'])), sub: 'Disc ${formatPkr(salesSm['discounts_paisa'])}')),
+                  SizedBox(width: w, child: _miniKpi('SJL Net Sales', formatPkr(salesSm['net_sales_paisa']), sub: 'KPRA Tax ${formatPkr(salesSm['tax_paisa'])}', valueColor: ViolaColors.primary)),
+                  SizedBox(width: w, child: _miniKpi('Auto Recipe COGS', formatPkr(salesSm['cogs_paisa']), sub: balanced ? 'Dr == Cr Balanced' : 'Check entries')),
+                ],
+              );
+            }
+            return Wrap(
+              spacing: ViolaSpace.s12,
+              runSpacing: ViolaSpace.s12,
+              children: [
+                SizedBox(width: w, child: _miniKpi('Opening Balance', formatPkr(ledger['opening_balance_paisa']))),
+                SizedBox(width: w, child: _miniKpi('Total Debits', formatPkr(ledger['total_debit_paisa']), sub: '${toInt(ledger['voucher_count'])} vouchers')),
+                SizedBox(width: w, child: _miniKpi('Total Credits', formatPkr(ledger['total_credit_paisa']), sub: '${toInt(ledger['line_count'])} lines')),
+                SizedBox(width: w, child: _miniKpi('Closing Balance', formatPkr(ledger['closing_balance_paisa']), valueColor: ViolaColors.primary)),
+              ],
+            );
+          },
+        ),
+        if (accSummary.isNotEmpty) ...[
+          const SizedBox(height: ViolaSpace.s12),
+          ViolaPanel(
+            title: 'Account Summary (${ledger['title'] ?? 'Auto Ledger'})',
+            padding: EdgeInsets.zero,
+            child: Column(
+              children: [
+                if (!phone)
+                  ViolaTableHeader(
+                    children: [
+                      Expanded(flex: 4, child: _hdr('Account')),
+                      Expanded(flex: 2, child: _hdr('Debits', right: true)),
+                      Expanded(flex: 2, child: _hdr('Credits', right: true)),
+                      Expanded(flex: 2, child: _hdr('Net Balance', right: true)),
+                    ],
+                  ),
+                for (var i = 0; i < accSummary.length; i++)
+                  InkWell(
+                    onTap: () {
+                      setState(() => _ledgerAccountId = toInt(accSummary[i]['account_id']));
+                      _loadAutoLedgerOnly();
+                    },
+                    child: _row(
+                      phone
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('${accSummary[i]['account_code']}  ${accSummary[i]['account_name']}', style: ViolaType.body14Semi),
+                                const SizedBox(height: 4),
+                                Row(
+                                  children: [
+                                    Expanded(child: Text('Dr ${formatPkr(accSummary[i]['debit_paisa'])} • Cr ${formatPkr(accSummary[i]['credit_paisa'])}', style: ViolaType.caption12)),
+                                    Text(formatPkr(accSummary[i]['net_paisa']), style: ViolaType.amount14()),
+                                  ],
+                                ),
+                              ],
+                            )
+                          : Row(
+                              children: [
+                                Expanded(flex: 4, child: Text('${accSummary[i]['account_code']}  ${accSummary[i]['account_name']}', style: ViolaType.body14Semi)),
+                                Expanded(flex: 2, child: Text(formatPkr(accSummary[i]['debit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14(bold: false))),
+                                Expanded(flex: 2, child: Text(formatPkr(accSummary[i]['credit_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14(bold: false))),
+                                Expanded(flex: 2, child: Text(formatPkr(accSummary[i]['net_paisa']), textAlign: TextAlign.right, style: ViolaType.amount14())),
+                              ],
+                            ),
+                      last: i == accSummary.length - 1,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: ViolaSpace.s12),
+        if (entries.isEmpty)
+          _empty(Icons.auto_stories_outlined, 'No auto-posted entries in this range',
+              'Every sale, refund, supplier bill, stock waste, petty cash & expense posts here automatically.')
+        else
+          _tableCard(
+            header: phone
+                ? null
+                : ViolaTableHeader(
+                    children: [
+                      Expanded(flex: 2, child: _hdr('Date / Voucher')),
+                      Expanded(flex: 4, child: _hdr('Account & Narration')),
+                      Expanded(flex: 2, child: _hdr('Debit', right: true)),
+                      Expanded(flex: 2, child: _hdr('Credit', right: true)),
+                      Expanded(flex: 2, child: _hdr('Running Bal', right: true)),
+                    ],
+                  ),
+            rows: [
+              for (var i = 0; i < entries.length; i++)
+                _row(
+                  phone
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(child: Text('${entries[i]['account_code']} ${entries[i]['account_name']}', style: ViolaType.body14Semi)),
+                                Text(
+                                  toInt(entries[i]['debit_paisa']) > 0
+                                      ? 'Dr ${formatPkr(entries[i]['debit_paisa'])}'
+                                      : 'Cr ${formatPkr(entries[i]['credit_paisa'])}',
+                                  style: ViolaType.amount14(),
+                                ),
+                              ],
+                            ),
+                            Text((entries[i]['line_description'] ?? entries[i]['entry_description'] ?? '').toString(), style: ViolaType.caption12),
+                            Text('${formatDay(entries[i]['entry_date'])} • ${entries[i]['voucher_number']} • Bal ${formatPkr(entries[i]['running_balance_paisa'])}', style: ViolaType.caption12),
+                          ],
+                        )
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Expanded(
+                              flex: 2,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(formatDay(entries[i]['entry_date']), style: ViolaType.body14),
+                                  Text('${entries[i]['voucher_number']}', style: ViolaType.caption12),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              flex: 4,
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('${entries[i]['account_code']}  ${entries[i]['account_name']}', style: ViolaType.body14Semi),
+                                  Text((entries[i]['line_description'] ?? entries[i]['entry_description'] ?? '').toString(), style: ViolaType.caption12),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                toInt(entries[i]['debit_paisa']) > 0 ? formatPkr(entries[i]['debit_paisa']) : '',
+                                textAlign: TextAlign.right,
+                                style: ViolaType.amount14(bold: false),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                toInt(entries[i]['credit_paisa']) > 0 ? formatPkr(entries[i]['credit_paisa']) : '',
+                                textAlign: TextAlign.right,
+                                style: ViolaType.amount14(bold: false),
+                              ),
+                            ),
+                            Expanded(
+                              flex: 2,
+                              child: Text(
+                                formatPkr(entries[i]['running_balance_paisa']),
+                                textAlign: TextAlign.right,
+                                style: ViolaType.amount14(),
+                              ),
+                            ),
+                          ],
+                        ),
+                  last: i == entries.length - 1,
+                ),
+            ],
+          ),
       ],
     );
   }

@@ -2100,7 +2100,8 @@ Handler buildApiHandler(AppContext ctx) {
     return jsonOk(await ctx.accounting.getCashbook(
       fromDate: q['from_date'],
       toDate: q['to_date'],
-      accountId: q['account_id'] == null ? null : int.parse(q['account_id']!),
+      accountId: q['account_id'] == null ? null : int.tryParse(q['account_id']!),
+      branchId: q['branch_id'] == null ? null : int.tryParse(q['branch_id']!),
     ));
   });
 
@@ -2113,14 +2114,22 @@ Handler buildApiHandler(AppContext ctx) {
   r.get('/api/accounting/trial-balance', (Request req) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.accountingView);
-    return jsonOk(await ctx.accounting.getTrialBalance(asOfDate: req.url.queryParameters['as_of_date']));
+    final q = req.url.queryParameters;
+    return jsonOk(await ctx.accounting.getTrialBalance(
+      asOfDate: q['as_of_date'],
+      branchId: q['branch_id'] == null ? null : int.tryParse(q['branch_id']!),
+    ));
   });
 
   r.get('/api/accounting/profit-loss', (Request req) async {
     final user = authenticate(req, ctx.security);
     ctx.security.requirePermission(user, Permissions.accountingView);
     final q = req.url.queryParameters;
-    return jsonOk(await ctx.accounting.getProfitAndLoss(fromDate: q['from_date'], toDate: q['to_date']));
+    return jsonOk(await ctx.accounting.getProfitAndLoss(
+      fromDate: q['from_date'],
+      toDate: q['to_date'],
+      branchId: q['branch_id'] == null ? null : int.tryParse(q['branch_id']!),
+    ));
   });
 
   // ==================== STAFF, ATTENDANCE, AUDIT & LOYALTY ====================

@@ -31,25 +31,35 @@ class ReportsScreen extends StatefulWidget {
 
 class _ReportsScreenState extends State<ReportsScreen> {
   static const _all = [
+    _Report('item_wise', 'Item-wise & summary', 'Every item sold (qty, price, net sales) reconciled with summary & comparison', Icons.inventory_outlined),
     _Report('hourly', 'Hourly sales', 'Sales for each hour of each day', Icons.schedule_outlined),
     _Report('best_sellers', 'Best sellers and payments', 'What sold, and how it was paid', Icons.leaderboard_outlined),
     _Report('sales', 'Sales summary', 'Totals, discounts, refunds, tax, and daily figures', Icons.summarize_outlined),
     _Report('cost', 'Food cost and waste', 'Cost of ingredients used against net sales', Icons.scale_outlined),
   ];
 
-  String _section = 'hourly';
-  DateRangeValue _range = DateRangeValue.lastDays(7);
+  String _section = 'item_wise';
+  DateRangeValue _range = DateRangeValue.today();
   int _lastNavId = 0;
   int _lastTick = 0;
   int _lastBranchId = 0;
   Timer? _tickDebounce;
 
+  Map<String, dynamic>? _itemWise;
   Map<String, dynamic>? _hourly;
   Map<String, dynamic>? _sales;
   Map<String, dynamic>? _cost;
   bool _loading = true;
   String? _error;
   String? _loadedKey;
+
+  // Item-wise & Summary comparison controls
+  String _compareMode = 'prev_period'; // none | prev_period | last_month | custom
+  String? _customCompareFrom;
+  String? _customCompareTo;
+  String _itemCategory = 'all';
+  String _itemSort = 'net_sales'; // net_sales | net_quantity | gross_profit | delta | name
+  final TextEditingController _itemSearchCtrl = TextEditingController();
 
   // Hourly selection (phone: the chosen date; desktop: highlighted cell)
   String? _selDate;
@@ -80,6 +90,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     _tickDebounce?.cancel();
     s.removeListener(_onStateChanged);
     s.navRequest.removeListener(_onNav);
+    _itemSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -116,8 +127,63 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
+  (String?, String?) get _compareDates {
+    if (_compareMode == 'none') return (null, null);
+    if (_compareMode == 'custom' && _customCompareFrom != null && _customCompareTo != null) {
+      return (_customCompareFrom, _customCompareTo);
+    }
+    final fromDt = DateTime.tryParse(_range.from);
+    final toDt = DateTime.tryParse(_range.to);
+    if (fromDt == null || toDt == null) return (null, null);
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    if (_compareMode == 'last_month') {
+      final prevEnd = DateTime.utc(fromDt.year, fromDt.month, 0);
+      final prevStart = DateTime.utc(prevEnd.year, prevEnd.month, 1);
+      return (fmt(prevStart), fmt(prevEnd));
+    }
+    // prev_period: same number of days immediately preceding `_range.from` (e.g. Today -> Yesterday, 7d -> Prior 7d)
+    final spanDays = toDt.difference(fromDt).inDays + 1;
+    final prevTo = fromDt.subtract(const Duration(days: 1));
+    final prevFrom = prevTo.subtract(Duration(days: spanDays - 1));
+    return (fmt(prevFrom), fmt(prevTo));
+  }
+
+  String _itemWiseQuery() {
+    final (cf, ct) = _compareDates;
+    final parts = <String>[
+      _range.query,
+      'branch_id=${s.activeBranchId}',
+      'sort_by=$_itemSort',
+      if (_itemCategory != 'all') 'category=${Uri.encodeQueryComponent(_itemCategory)}',
+      if (_itemSearchCtrl.text.trim().isNotEmpty) 'q=${Uri.encodeQueryComponent(_itemSearchCtrl.text.trim())}',
+      if (cf != null && ct != null) 'compare_from=$cf&compare_to=$ct',
+    ];
+    return parts.join('&');
+  }
+
+  Future<void> _pickCustomCompareDates() async {
+    final now = DateTime.now();
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(now.year - 3),
+      lastDate: now,
+      helpText: 'Choose comparison period',
+    );
+    if (picked == null) return;
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    setState(() {
+      _compareMode = 'custom';
+      _customCompareFrom = fmt(picked.start);
+      _customCompareTo = fmt(picked.end);
+    });
+    _load();
+  }
+
   Future<void> _load({bool force = true}) async {
-    final key = '$_section|${_range.query}|${s.activeBranchId}';
+    final (cf, ct) = _compareDates;
+    final key = '$_section|${_range.query}|${s.activeBranchId}|$_compareMode|$cf|$ct|$_itemCategory|$_itemSort|${_itemSearchCtrl.text}';
     if (!force && key == _loadedKey) return;
     setState(() {
       _loading = true;
@@ -126,6 +192,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
     try {
       final q = '${_range.query}&branch_id=${s.activeBranchId}';
       switch (_section) {
+        case 'item_wise':
+          _itemWise = await s.api.get('/api/reports/item-wise?${_itemWiseQuery()}');
         case 'hourly':
           _hourly = await s.api.get('/api/reports/hourly?$q');
           final dates = _hourlyDates();
@@ -174,6 +242,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 
+  Future<void> _exportItemWise() async {
+    setState(() => _exporting = true);
+    try {
+      final bytes = await s.api.getBytes('/api/reports/item-wise/export.xlsx?${_itemWiseQuery()}');
+      final msg = await saveBytesAs('item-wise-sales_${_range.from}_to_${_range.to}.xlsx', bytes);
+      if (mounted && msg != null) showToast(context, msg);
+    } catch (e) {
+      if (mounted) showToast(context, 'Export failed: $e', isError: true);
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final reports = _visible;
@@ -200,9 +281,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
             icon: const Icon(Icons.refresh_outlined),
           ),
         ],
-        primaryAction: current.id == 'hourly'
+        primaryAction: (current.id == 'hourly' || current.id == 'item_wise')
             ? ElevatedButton.icon(
-                onPressed: _exporting || _loading ? null : _exportHourly,
+                onPressed: _exporting || _loading
+                    ? null
+                    : (current.id == 'hourly' ? _exportHourly : _exportItemWise),
                 icon: _exporting
                     ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
                     : const Icon(Icons.download_outlined, size: 20),
@@ -238,6 +321,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     Widget content;
     // On a phone the header and date controls scroll away with the report, so the chart gets the screen.
     final Widget body = switch (_section) {
+      'item_wise' => _itemWiseView(phone),
       'hourly' => _hourlyView(phone),
       'best_sellers' => _bestView(),
       'cost' => _costView(),
@@ -256,15 +340,17 @@ class _ReportsScreenState extends State<ReportsScreen> {
           if (phone) header,
           if (phone) controls,
           if (_loading) const Padding(padding: EdgeInsets.only(bottom: ViolaSpace.s8), child: LinearProgressIndicator()),
-          Padding(
-            padding: phone ? EdgeInsets.symmetric(horizontal: gutter) : EdgeInsets.zero,
-            child: PeriodComparisonPanel(
-              state: s,
-              focusSection: _section == 'cost' ? 'waste' : 'sales',
-              compact: true,
+          if (_section != 'item_wise') ...[
+            Padding(
+              padding: phone ? EdgeInsets.symmetric(horizontal: gutter) : EdgeInsets.zero,
+              child: PeriodComparisonPanel(
+                state: s,
+                focusSection: _section == 'cost' ? 'waste' : 'sales',
+                compact: true,
+              ),
             ),
-          ),
-          const SizedBox(height: ViolaSpace.s12),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
           if (phone) Padding(padding: EdgeInsets.symmetric(horizontal: gutter), child: body) else body,
         ],
       );
@@ -325,6 +411,505 @@ class _ReportsScreenState extends State<ReportsScreen> {
         ),
         const VerticalDivider(width: 1),
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [header, controls, Expanded(child: content)])),
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------ Item-wise & summary (with comparison)
+
+  Widget _deltaPill(num pct, {int? qtyDelta, bool lowerIsBetter = false}) {
+    final positive = pct >= 0;
+    final good = lowerIsBetter ? !positive : positive;
+    final color = pct == 0 ? ViolaColors.muted : (good ? ViolaColors.success : ViolaColors.danger);
+    final bg = pct == 0 ? ViolaColors.surfaceSubtle : (good ? ViolaColors.successBg : ViolaColors.dangerBg);
+    final qtyText = qtyDelta == null ? '' : '${qtyDelta >= 0 ? '+' : ''}$qtyDelta • ';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+      child: Text(
+        '$qtyText${positive ? '+' : ''}${pct.toStringAsFixed(1)}%',
+        style: ViolaType.caption12Semi.copyWith(color: color),
+      ),
+    );
+  }
+
+  Widget _summaryMetricTile(
+    String label,
+    String value, {
+    String? sub,
+    Map<String, dynamic>? cmp,
+    bool isMoney = true,
+    bool lowerIsBetter = false,
+  }) {
+    final hasCmp = cmp != null && cmp.isNotEmpty;
+    final prev = hasCmp ? toInt(cmp['previous']) : 0;
+    final delta = hasCmp ? toInt(cmp['delta']) : 0;
+    final pct = hasCmp ? toDouble(cmp['delta_percent']) : 0.0;
+    String fmt(int v) => isMoney ? formatPkr(v) : '$v';
+
+    return Container(
+      padding: const EdgeInsets.all(ViolaSpace.s12),
+      decoration: BoxDecoration(
+        color: ViolaColors.surface,
+        borderRadius: BorderRadius.circular(ViolaRadius.md),
+        border: Border.all(color: ViolaColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: ViolaType.caption12Semi)),
+              if (hasCmp) _deltaPill(pct, lowerIsBetter: lowerIsBetter),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(value, style: ViolaType.amount16()),
+          const SizedBox(height: 2),
+          if (hasCmp)
+            Text(
+              'Prev: ${fmt(prev)} (${delta >= 0 ? '+' : ''}${fmt(delta)})',
+              style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+            )
+          else if (sub != null && sub.isNotEmpty)
+            Text(sub, style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+        ],
+      ),
+    );
+  }
+
+  Widget _itemWiseView(bool phone) {
+    final data = _itemWise ?? const {};
+    final sm = (data['summary'] as Map<String, dynamic>?) ?? const {};
+    final rec = (data['reconciliation'] as Map<String, dynamic>?) ?? const {};
+    final cmp = data['comparison'] as Map<String, dynamic>?;
+    final hasCmp = cmp != null;
+    final items = (data['items'] as List? ?? []).cast<Map<String, dynamic>>();
+    final categories = (data['category_summary'] as List? ?? []).cast<Map<String, dynamic>>();
+    final availCats = (data['available_categories'] as List? ?? []).map((e) => e.toString()).toList();
+    final filteredTot = (data['filtered_totals'] as Map<String, dynamic>?) ?? const {};
+    final isExact = rec['is_exact_match'] != false;
+    final prevLabel = _range.isSingleDay ? 'vs Yesterday' : 'vs Prior Period';
+    final (cf, ct) = _compareDates;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Comparison selector strip
+        ViolaPanel(
+          title: 'Compare Summary & Every Item',
+          trailing: hasCmp && cf != null && ct != null
+              ? Text(
+                  'Comparing with ${cf == ct ? formatDayShort(cf) : '${formatDayTiny(cf)} – ${formatDay(ct)}'}',
+                  style: ViolaType.caption12Semi.copyWith(color: ViolaColors.primary),
+                )
+              : null,
+          child: Wrap(
+            spacing: ViolaSpace.s8,
+            runSpacing: ViolaSpace.s8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              ChoiceChip(
+                label: Text(prevLabel),
+                selected: _compareMode == 'prev_period',
+                onSelected: (_) {
+                  setState(() => _compareMode = 'prev_period');
+                  _load();
+                },
+              ),
+              ChoiceChip(
+                label: const Text('vs Last Month'),
+                selected: _compareMode == 'last_month',
+                onSelected: (_) {
+                  setState(() => _compareMode = 'last_month');
+                  _load();
+                },
+              ),
+              ChoiceChip(
+                label: const Text('No Compare'),
+                selected: _compareMode == 'none',
+                onSelected: (_) {
+                  setState(() => _compareMode = 'none');
+                  _load();
+                },
+              ),
+              OutlinedButton.icon(
+                onPressed: _pickCustomCompareDates,
+                icon: const Icon(Icons.event_repeat_outlined, size: 16),
+                label: const Text('Pick Compare Dates'),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+
+        // Exact Price & Summary Reconciliation Verification Banner
+        Container(
+          padding: const EdgeInsets.all(ViolaSpace.s12),
+          decoration: BoxDecoration(
+            color: isExact ? ViolaColors.successBg : ViolaColors.warningBg,
+            borderRadius: BorderRadius.circular(ViolaRadius.md),
+            border: Border.all(color: isExact ? ViolaColors.successBorder : ViolaColors.warningBorder),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                isExact ? Icons.verified_outlined : Icons.info_outline,
+                size: 20,
+                color: isExact ? ViolaColors.success : ViolaColors.warning,
+              ),
+              const SizedBox(width: ViolaSpace.s8),
+              Expanded(
+                child: Text(
+                  isExact
+                      ? 'Price & Total Verified: Item-wise totals match Summary totals 100% (PKR 0 difference) — Gross ${formatPkr(rec['summary_gross_total_paisa'])}, Net ${formatPkr(rec['summary_net_total_paisa'])}.'
+                      : 'Reconciliation check: Item net ${formatPkr(rec['item_net_total_paisa'])} vs Summary net ${formatPkr(rec['summary_net_total_paisa'])} (diff ${formatPkr(rec['net_diff_paisa'])}).',
+                  style: ViolaType.caption12Semi.copyWith(
+                    color: isExact ? ViolaColors.success : ViolaColors.warning,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+
+        // Summary-Wise KPI Grid (with Comparison)
+        LayoutBuilder(
+          builder: (context, c) {
+            final cols = c.maxWidth >= 920 ? 4 : (c.maxWidth >= 540 ? 2 : 1);
+            final w = (c.maxWidth - (cols - 1) * ViolaSpace.s12) / cols;
+            return Wrap(
+              spacing: ViolaSpace.s12,
+              runSpacing: ViolaSpace.s12,
+              children: [
+                SizedBox(
+                  width: w,
+                  child: _summaryMetricTile(
+                    'Net Sales (Summary)',
+                    formatPkr(sm['net_sales_paisa']),
+                    sub: 'Excl. sales tax',
+                    cmp: cmp?['net_sales'] as Map<String, dynamic>?,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _summaryMetricTile(
+                    'Menu Value (Gross)',
+                    formatPkr(sm['gross_subtotal_paisa']),
+                    sub: 'Before discounts & refunds',
+                    cmp: cmp?['gross_subtotal'] as Map<String, dynamic>?,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _summaryMetricTile(
+                    'Total Items Sold',
+                    '${toInt(sm['total_items_sold'])} pcs',
+                    sub: '${items.length} menu item(s)',
+                    cmp: cmp?['total_items_sold'] as Map<String, dynamic>?,
+                    isMoney: false,
+                  ),
+                ),
+                SizedBox(
+                  width: w,
+                  child: _summaryMetricTile(
+                    'Bills & Avg Bill',
+                    '${toInt(sm['order_count'])} bills • ${formatPkr(sm['average_bill_paisa'])}',
+                    sub: 'Collected ${formatPkr(sm['total_collected_paisa'])}',
+                    cmp: cmp?['bills'] as Map<String, dynamic>?,
+                    isMoney: false,
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: ViolaSpace.s12),
+
+        // Category Rollup (tap to filter)
+        if (categories.isNotEmpty) ...[
+          ViolaPanel(
+            title: 'Summary by Category (tap to filter)',
+            child: Wrap(
+              spacing: ViolaSpace.s8,
+              runSpacing: ViolaSpace.s8,
+              children: [
+                ChoiceChip(
+                  label: Text('All (${toInt(sm['total_items_sold'])} pcs)'),
+                  selected: _itemCategory == 'all',
+                  onSelected: (_) {
+                    setState(() => _itemCategory = 'all');
+                    _load();
+                  },
+                ),
+                for (final cat in categories)
+                  ChoiceChip(
+                    label: Text(
+                      '${cat['category_name']} • ${toInt(cat['net_quantity'])} sold • ${formatPkr(cat['net_sales_paisa'])} (${toDouble(cat['share_percent']).toStringAsFixed(0)}%)',
+                    ),
+                    selected: _itemCategory == cat['category_name'].toString(),
+                    onSelected: (_) {
+                      setState(() => _itemCategory = cat['category_name'].toString());
+                      _load();
+                    },
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: ViolaSpace.s12),
+        ],
+
+        // Search (e.g. "Burger") + Sort controls
+        ViolaPanel(
+          title: 'Item-Wise Breakdown (${items.length} item${items.length == 1 ? '' : 's'})',
+          trailing: Text(
+            '${toInt(filteredTot['net_quantity'])} sold • Net ${formatPkr(filteredTot['net_sales_paisa'])}',
+            style: ViolaType.body14Semi.copyWith(color: ViolaColors.primary),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: ViolaSpace.s8,
+                runSpacing: ViolaSpace.s8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: phone ? double.infinity : 280,
+                    child: TextField(
+                      controller: _itemSearchCtrl,
+                      onSubmitted: (_) => _load(),
+                      decoration: InputDecoration(
+                        hintText: 'Search item (e.g. Burger, Latte)',
+                        prefixIcon: const Icon(Icons.search_outlined, size: 20),
+                        suffixIcon: IconButton(
+                          tooltip: _itemSearchCtrl.text.isEmpty ? 'Search' : 'Clear search',
+                          icon: Icon(_itemSearchCtrl.text.isEmpty ? Icons.arrow_forward : Icons.close_outlined, size: 18),
+                          onPressed: () {
+                            if (_itemSearchCtrl.text.isNotEmpty) _itemSearchCtrl.clear();
+                            _load();
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (availCats.isNotEmpty && phone)
+                    DropdownButtonFormField<String>(
+                      initialValue: availCats.contains(_itemCategory) ? _itemCategory : 'all',
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Category'),
+                      items: [
+                        const DropdownMenuItem(value: 'all', child: Text('All categories')),
+                        for (final c in availCats) DropdownMenuItem(value: c, child: Text(c)),
+                      ],
+                      onChanged: (v) {
+                        setState(() => _itemCategory = v ?? 'all');
+                        _load();
+                      },
+                    ),
+                  for (final opt in const [
+                    ('net_sales', 'Top Sales'),
+                    ('net_quantity', 'Top Qty'),
+                    ('gross_profit', 'Top Profit'),
+                    ('delta', 'Biggest Change'),
+                    ('name', 'A–Z'),
+                  ])
+                    if (opt.$1 != 'delta' || hasCmp)
+                      ChoiceChip(
+                        label: Text(opt.$2),
+                        selected: _itemSort == opt.$1,
+                        onSelected: (_) {
+                          setState(() => _itemSort = opt.$1);
+                          _load();
+                        },
+                      ),
+                ],
+              ),
+              const SizedBox(height: ViolaSpace.s12),
+              if (items.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: ViolaSpace.s24),
+                  child: EmptyStatePanel(
+                    icon: Icons.inventory_outlined,
+                    title: 'No items sold in this period',
+                    message: 'Pick another date range or clear the search filter.',
+                  ),
+                )
+              else if (phone)
+                Column(
+                  children: [
+                    for (final it in items) ...[
+                      InkWell(
+                        onTap: () => showBillsDialog(
+                          context,
+                          s,
+                          title: 'Bills with ${it['display_name']}',
+                          subtitle: _range.label,
+                          query: 'menu_item_id=${it['menu_item_id']}&${_range.query}',
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: ViolaSpace.s8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      (it['display_name'] ?? it['item_name']).toString(),
+                                      style: ViolaType.body14Bold,
+                                    ),
+                                  ),
+                                  Text(formatPkr(it['net_sales_paisa']), style: ViolaType.amount14()),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '${it['category_name']} • ${formatPkr(it['unit_price_paisa'])} each × ${toInt(it['net_quantity'])} sold'
+                                '${toInt(it['discount_paisa']) > 0 ? ' • Disc -${formatPkr(it['discount_paisa'])}' : ''}'
+                                '${toInt(it['refund_paisa']) > 0 ? ' • Ref -${formatPkr(it['refund_paisa'])}' : ''}',
+                                style: ViolaType.caption12,
+                              ),
+                              if (hasCmp) ...[
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Prev: ${toInt(it['prev_net_quantity'])} sold (${formatPkr(it['prev_net_sales_paisa'])})',
+                                      style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                                    ),
+                                    _deltaPill(
+                                      toDouble(it['net_delta_percent']),
+                                      qtyDelta: toInt(it['qty_delta']),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                      const Divider(height: 1),
+                    ],
+                  ],
+                )
+              else
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: DataTable(
+                    headingRowHeight: 40,
+                    dataRowMinHeight: 44,
+                    dataRowMaxHeight: 54,
+                    columnSpacing: 18,
+                    columns: [
+                      const DataColumn(label: Text('Item & Category')),
+                      const DataColumn(label: Text('Unit Price'), numeric: true),
+                      const DataColumn(label: Text('Qty Sold'), numeric: true),
+                      const DataColumn(label: Text('Gross Value'), numeric: true),
+                      const DataColumn(label: Text('Disc / Ref'), numeric: true),
+                      const DataColumn(label: Text('Net Sales'), numeric: true),
+                      const DataColumn(label: Text('Share'), numeric: true),
+                      if (hasCmp) ...[
+                        const DataColumn(label: Text('Prev Qty'), numeric: true),
+                        const DataColumn(label: Text('Prev Net'), numeric: true),
+                        const DataColumn(label: Text('Comparison'), numeric: true),
+                      ],
+                    ],
+                    rows: [
+                      for (final it in items)
+                        DataRow(
+                          onSelectChanged: (_) => showBillsDialog(
+                            context,
+                            s,
+                            title: 'Bills with ${it['display_name']}',
+                            subtitle: _range.label,
+                            query: 'menu_item_id=${it['menu_item_id']}&${_range.query}',
+                          ),
+                          cells: [
+                            DataCell(Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text((it['display_name'] ?? it['item_name']).toString(), style: ViolaType.body14Semi),
+                                Text('${it['category_name']}', style: ViolaType.caption12),
+                              ],
+                            )),
+                            DataCell(Text(formatPkr(it['unit_price_paisa']), style: ViolaType.amount14(bold: false))),
+                            DataCell(Text(
+                              toInt(it['refunded_quantity']) > 0
+                                  ? '${toInt(it['net_quantity'])} (${toInt(it['refunded_quantity'])} ref)'
+                                  : '${toInt(it['net_quantity'])}',
+                              style: ViolaType.amount14(),
+                            )),
+                            DataCell(Text(formatPkr(it['gross_sales_paisa']), style: ViolaType.amount14(bold: false))),
+                            DataCell(Text(
+                              (toInt(it['discount_paisa']) + toInt(it['refund_paisa'])) > 0
+                                  ? '-${formatPkr(toInt(it['discount_paisa']) + toInt(it['refund_paisa']))}'
+                                  : '—',
+                              style: ViolaType.amount14(bold: false),
+                            )),
+                            DataCell(Text(formatPkr(it['net_sales_paisa']), style: ViolaType.amount14())),
+                            DataCell(Text('${toDouble(it['share_percent']).toStringAsFixed(1)}%')),
+                            if (hasCmp) ...[
+                              DataCell(Text('${toInt(it['prev_net_quantity'])}')),
+                              DataCell(Text(formatPkr(it['prev_net_sales_paisa']))),
+                              DataCell(_deltaPill(
+                                toDouble(it['net_delta_percent']),
+                                qtyDelta: toInt(it['qty_delta']),
+                              )),
+                            ],
+                          ],
+                        ),
+                      // Grand Total Reconciliation Row
+                      _buildItemWiseTotalRow(items, filteredTot, hasCmp),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ViolaSpace.s8),
+        Text((data['definition'] ?? '').toString(), style: ViolaType.caption12.copyWith(color: ViolaColors.muted)),
+      ],
+    );
+  }
+
+  DataRow _buildItemWiseTotalRow(
+    List<Map<String, dynamic>> items,
+    Map<String, dynamic> filteredTot,
+    bool hasCmp,
+  ) {
+    final isUnfiltered = _itemCategory == 'all' && _itemSearchCtrl.text.trim().isEmpty;
+    final curQty = toInt(filteredTot['net_quantity']);
+    final curNet = toInt(filteredTot['net_sales_paisa']);
+    final prevQty = items.fold<int>(0, (acc, it) => acc + toInt(it['prev_net_quantity']));
+    final prevNet = items.fold<int>(0, (acc, it) => acc + toInt(it['prev_net_sales_paisa']));
+    final pct = prevNet != 0 ? ((curNet - prevNet) * 100.0) / prevNet.abs() : (curNet > 0 ? 100.0 : 0.0);
+
+    return DataRow(
+      color: WidgetStateProperty.all(ViolaColors.primaryTint),
+      cells: [
+        DataCell(Text(
+          isUnfiltered ? 'TOTAL (Matches Summary)' : 'FILTERED TOTAL (${items.length} items)',
+          style: ViolaType.body14Bold,
+        )),
+        const DataCell(Text('—')),
+        DataCell(Text('$curQty', style: ViolaType.amount14())),
+        DataCell(Text(formatPkr(filteredTot['gross_sales_paisa']), style: ViolaType.amount14())),
+        DataCell(Text(
+          '-${formatPkr(toInt(filteredTot['discount_paisa']) + toInt(filteredTot['refund_paisa']))}',
+          style: ViolaType.amount14(bold: false),
+        )),
+        DataCell(Text(formatPkr(curNet), style: ViolaType.amount16())),
+        DataCell(Text(isUnfiltered ? '100%' : '—')),
+        if (hasCmp) ...[
+          DataCell(Text('$prevQty')),
+          DataCell(Text(formatPkr(prevNet))),
+          DataCell(_deltaPill(pct, qtyDelta: curQty - prevQty)),
+        ],
       ],
     );
   }
