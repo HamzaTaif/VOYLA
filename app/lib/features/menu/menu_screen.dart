@@ -1060,7 +1060,9 @@ class _MenuScreenState extends State<MenuScreen> {
           if (!hidden) return false;
       }
       if (q.isEmpty) return true;
-      return i['name'].toString().toLowerCase().contains(q) || i['sku'].toString().toLowerCase().contains(q);
+      return i['name'].toString().toLowerCase().contains(q) ||
+          i['sku'].toString().toLowerCase().contains(q) ||
+          (i['description'] ?? '').toString().toLowerCase().contains(q);
     }).toList();
   }
 
@@ -1369,6 +1371,7 @@ class _MenuScreenState extends State<MenuScreen> {
 
   Widget _deskRow(Map<String, dynamic> it) {
     final hidden = it['is_active'] == false;
+    final desc = (it['description'] ?? '').toString().trim();
     return InkWell(
       onTap: _canManage ? () => _editItem(it) : null,
       focusColor: ViolaColors.primaryTint,
@@ -1392,6 +1395,16 @@ class _MenuScreenState extends State<MenuScreen> {
                         style: ViolaType.body14Bold.copyWith(color: hidden ? ViolaColors.muted : ViolaColors.ink),
                       ),
                       Text('${_categoryName(it['category_id'])}, ${it['sku']}', style: ViolaType.caption12),
+                      if (desc.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            desc,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -1423,6 +1436,7 @@ class _MenuScreenState extends State<MenuScreen> {
 
   Widget _phoneRow(Map<String, dynamic> it) {
     final hidden = it['is_active'] == false;
+    final desc = (it['description'] ?? '').toString().trim();
     return Material(
       color: ViolaColors.surface,
       shape: RoundedRectangleBorder(
@@ -1454,6 +1468,15 @@ class _MenuScreenState extends State<MenuScreen> {
                 '${_categoryName(it['category_id'])}, ${_stationName(it['kitchen_station'])}',
                 style: ViolaType.caption12,
               ),
+              if (desc.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  desc,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                ),
+              ],
               const SizedBox(height: ViolaSpace.s8),
               Row(
                 children: [

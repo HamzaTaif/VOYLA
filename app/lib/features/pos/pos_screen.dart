@@ -379,7 +379,9 @@ class _PosScreenState extends State<PosScreen> {
     return _items.where((it) {
       if (_selectedCategoryId != null && toInt(it['category_id']) != _selectedCategoryId) return false;
       if (q.isEmpty) return true;
-      return it['name'].toString().toLowerCase().contains(q) || (it['sku'] ?? '').toString().toLowerCase().contains(q);
+      return it['name'].toString().toLowerCase().contains(q) ||
+          (it['sku'] ?? '').toString().toLowerCase().contains(q) ||
+          (it['description'] ?? '').toString().toLowerCase().contains(q);
     }).toList();
   }
 
@@ -1442,7 +1444,7 @@ class _PosScreenState extends State<PosScreen> {
                           padding: const EdgeInsets.only(bottom: ViolaSpace.s16),
                           gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: 280,
-                            mainAxisExtent: 78,
+                            mainAxisExtent: 92,
                             crossAxisSpacing: ViolaSpace.s8,
                             mainAxisSpacing: ViolaSpace.s8,
                           ),
@@ -1453,7 +1455,7 @@ class _PosScreenState extends State<PosScreen> {
                           padding: const EdgeInsets.only(bottom: ViolaSpace.s12),
                           itemCount: filtered.length,
                           separatorBuilder: (_, __) => const SizedBox(height: ViolaSpace.s8),
-                          itemBuilder: (_, i) => SizedBox(height: 72, child: _menuTile(filtered[i])),
+                          itemBuilder: (_, i) => SizedBox(height: 84, child: _menuTile(filtered[i])),
                         ),
         ),
       ],
@@ -1462,51 +1464,73 @@ class _PosScreenState extends State<PosScreen> {
 
   Widget _menuTile(Map<String, dynamic> item, {bool highlight = false}) {
     final soldOut = item['is_sold_out'] == true;
-    final hasOptions = (item['variants'] as List<dynamic>? ?? []).isNotEmpty ||
-        (item['modifiers'] as List<dynamic>? ?? []).isNotEmpty;
-    final caption = soldOut ? 'Sold out' : (hasOptions ? 'Choose size or extras' : '');
-    final price = formatPkr(item['base_price_paisa']);
-    return Semantics(
-      button: true,
-      label: '${item['name']}, $price${soldOut ? ', sold out' : ''}',
-      child: Material(
-        color: soldOut ? ViolaColors.surfaceSubtle : ViolaColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(ViolaRadius.md),
-          side: BorderSide(color: highlight ? ViolaColors.primary : ViolaColors.border, width: highlight ? 2 : 1),
-        ),
-        child: InkWell(
-          onTap: () => _onTapMenuItem(item),
-          borderRadius: BorderRadius.circular(ViolaRadius.md),
-          focusColor: ViolaColors.primaryTint,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s4),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item['name'].toString(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: ViolaType.body14Semi.copyWith(color: soldOut ? ViolaColors.muted : ViolaColors.ink),
-                      ),
-                      if (caption.isNotEmpty)
+    final variants = (item['variants'] as List<dynamic>? ?? []);
+    final hasOptions = variants.isNotEmpty || (item['modifiers'] as List<dynamic>? ?? []).isNotEmpty;
+    final desc = (item['description'] ?? '').toString().trim();
+    final caption = soldOut
+        ? 'Sold out'
+        : desc.isNotEmpty
+            ? desc
+            : (hasOptions ? 'Choose size or extras' : '');
+    final price = variants.length > 1 ? 'From ${formatPkr(item['base_price_paisa'])}' : formatPkr(item['base_price_paisa']);
+    return Tooltip(
+      message: desc.isNotEmpty ? '${item['name']}\n$desc' : item['name'].toString(),
+      waitDuration: const Duration(milliseconds: 500),
+      child: Semantics(
+        button: true,
+        label: '${item['name']}, $price${soldOut ? ', sold out' : ''}',
+        child: Material(
+          color: soldOut ? ViolaColors.surfaceSubtle : ViolaColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ViolaRadius.md),
+            side: BorderSide(color: highlight ? ViolaColors.primary : ViolaColors.border, width: highlight ? 2 : 1),
+          ),
+          child: InkWell(
+            onTap: () => _onTapMenuItem(item),
+            borderRadius: BorderRadius.circular(ViolaRadius.md),
+            focusColor: ViolaColors.primaryTint,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: ViolaSpace.s12, vertical: ViolaSpace.s4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                         Text(
-                          caption,
+                          item['name'].toString(),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: soldOut ? ViolaType.caption12Semi.copyWith(color: ViolaColors.danger) : ViolaType.caption12,
+                          style: ViolaType.body14Semi.copyWith(color: soldOut ? ViolaColors.muted : ViolaColors.ink),
+                        ),
+                        if (caption.isNotEmpty)
+                          Text(
+                            caption,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: soldOut
+                                ? ViolaType.caption12Semi.copyWith(color: ViolaColors.danger)
+                                : ViolaType.caption12.copyWith(color: ViolaColors.muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: ViolaSpace.s8),
+                  Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(price, style: ViolaType.amount14(color: soldOut ? ViolaColors.muted : ViolaColors.primary)),
+                      if (hasOptions && !soldOut)
+                        Text(
+                          variants.length > 1 ? '${variants.length} sizes' : 'Extras',
+                          style: ViolaType.caption12.copyWith(color: ViolaColors.subtle, fontSize: 10),
                         ),
                     ],
                   ),
-                ),
-                const SizedBox(width: ViolaSpace.s8),
-                Text(price, style: ViolaType.amount14(color: soldOut ? ViolaColors.muted : ViolaColors.primary)),
-              ],
+                ],
+              ),
             ),
           ),
         ),

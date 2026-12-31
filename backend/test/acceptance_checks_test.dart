@@ -440,6 +440,9 @@ void main() {
 
     // Simulate Windows till writing offline sale to local JSON queue file, then restarting & reading it back
     final tempFile = File('${Directory.systemTemp.path}/viola_cafe_offline_queue_test.json');
+    final unitPaisa = (croissant['base_price_paisa'] as num).toInt();
+    final sub = unitPaisa * 2;
+    final expectedTotal = sub + ((sub * 16 + 50) ~/ 100);
     final offlinePayload = {
       'idempotency_key': 'offline-pos1-20261207-0001',
       'branch_id': 1,
@@ -451,11 +454,11 @@ void main() {
         {
           'menu_item_id': croissant['id'],
           'quantity': 2,
-          'expected_unit_price_paisa': croissant['base_price_paisa'],
+          'expected_unit_price_paisa': unitPaisa,
         },
       ],
       'payments': [
-        {'payment_method': 'cash', 'amount_paisa': 97440},
+        {'payment_method': 'cash', 'amount_paisa': expectedTotal},
       ],
     };
     tempFile.writeAsStringSync(jsonEncode([offlinePayload]));
@@ -694,10 +697,13 @@ void main() {
       'items': [{'menu_item_id': panini['id'], 'quantity': 1}], // PKR 950
     })).body)['order'];
 
+    final paniniPrice = (panini['base_price_paisa'] as num).toInt();
+    final netAfterPts = paniniPrice - 5000;
+    final expectedPay = netAfterPts + ((netAfterPts * 16 + 50) ~/ 100);
     final loyCheckout = await apiPost('/api/orders/${loyOrder['id']}/checkout', managerTok, {
       'customer_id': hina['id'],
       'redeem_loyalty_points': 50,
-      'payments': [{'payment_method': 'jazzcash', 'amount_paisa': 104400}], // (950-50)=900 + 16% = 1044 PKR
+      'payments': [{'payment_method': 'jazzcash', 'amount_paisa': expectedPay}],
       'print_receipt': false,
     });
     expect(loyCheckout.statusCode, 200, reason: loyCheckout.body);

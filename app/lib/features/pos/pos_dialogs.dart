@@ -246,6 +246,22 @@ class _ItemOptionsDialogState extends State<_ItemOptionsDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if ((widget.item['description'] ?? '').toString().trim().isNotEmpty) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(ViolaSpace.s12),
+              decoration: BoxDecoration(
+                color: ViolaColors.surfaceSubtle,
+                borderRadius: BorderRadius.circular(ViolaRadius.sm),
+                border: Border.all(color: ViolaColors.border),
+              ),
+              child: Text(
+                widget.item['description'].toString().trim(),
+                style: ViolaType.caption12.copyWith(color: ViolaColors.ink),
+              ),
+            ),
+            const SizedBox(height: ViolaSpace.s12),
+          ],
           if (widget.variants.isNotEmpty) ...[
             const Text('Size or option', style: ViolaType.body14Bold),
             const SizedBox(height: ViolaSpace.s8),

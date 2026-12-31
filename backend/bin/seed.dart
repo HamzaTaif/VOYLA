@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:viola_cafe_backend/config/app_config.dart';
 import 'package:viola_cafe_backend/db/database.dart';
+import 'package:viola_cafe_backend/db/official_menu.dart';
 import 'package:viola_cafe_backend/routes/app_context.dart';
 import 'package:viola_cafe_backend/services/accounting_service.dart';
 
@@ -12,7 +13,19 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
 
   final existing = await db.queryOne('SELECT id FROM businesses LIMIT 1');
   if (existing != null) {
-    stdout.writeln('Database already seeded (business id=${existing['id']}).');
+    final bizId = asInt(existing['id']);
+    final hasOfficial = await db.queryOne(
+      "SELECT id FROM menu_items WHERE business_id = @b AND sku = 'APP-SKEWERS' LIMIT 1",
+      params: {'b': bizId},
+    );
+    if (hasOfficial == null) {
+      final res = await db.runTx((tx) => syncOfficialVoilaMenu(db, bizId, session: tx));
+      stdout.writeln(
+        'Synced official Voila menu (${res['total_items']} items across ${res['categories_synced']} categories) into existing business id=$bizId.',
+      );
+    } else {
+      stdout.writeln('Database already seeded (business id=$bizId).');
+    }
     if (writeTemplates) _writeTemplates(ctx, templatesDir);
     return;
   }
@@ -232,179 +245,13 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
       );
     }
 
-    // 7. Menu Categories, Items, Variants, Modifiers, Combos, Promotions, and Recipes
-    final catCoffee = asInt((await db.queryOne(
-      "INSERT INTO menu_categories (business_id, name, sort_order, kitchen_station) VALUES (@b, 'Espresso & Coffee', 1, 'espresso_bar') RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final catChai = asInt((await db.queryOne(
-      "INSERT INTO menu_categories (business_id, name, sort_order, kitchen_station) VALUES (@b, 'Chai & Cold Drinks', 2, 'espresso_bar') RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final catKitchen = asInt((await db.queryOne(
-      "INSERT INTO menu_categories (business_id, name, sort_order, kitchen_station) VALUES (@b, 'Sandwiches & Breakfast', 3, 'hot_kitchen') RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final catBakery = asInt((await db.queryOne(
-      "INSERT INTO menu_categories (business_id, name, sort_order, kitchen_station) VALUES (@b, 'Bakery & Combos', 4, 'bakery') RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
+    // 7. Complete Official Voila Cafe Menu (26 categories, 170 items with printed descriptions,
+    //    pizza sizes, modifiers, and Hi-Tea Platter) + Standard Recipes
+    final menuSync = await syncOfficialVoilaMenu(db, bizId, session: tx);
+    final itemIds = menuSync['item_ids'] as Map<String, int>;
+    final variantIds = menuSync['variant_ids'] as Map<String, Map<String, int>>;
 
-    // Modifiers
-    final modShot = asInt((await db.queryOne(
-      "INSERT INTO menu_modifiers (business_id, group_name, name, price_paisa) VALUES (@b, 'Coffee Extras', 'Extra Espresso Shot', 15000) RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final modOat = asInt((await db.queryOne(
-      "INSERT INTO menu_modifiers (business_id, group_name, name, price_paisa) VALUES (@b, 'Milk Choice', 'Oat Milk', 18000) RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final modVan = asInt((await db.queryOne(
-      "INSERT INTO menu_modifiers (business_id, group_name, name, price_paisa) VALUES (@b, 'Syrups', 'Vanilla Syrup', 12000) RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-    final modCheese = asInt((await db.queryOne(
-      "INSERT INTO menu_modifiers (business_id, group_name, name, price_paisa) VALUES (@b, 'Kitchen Add-ons', 'Extra Cheddar Cheese', 14000) RETURNING id",
-      params: {'b': bizId},
-      session: tx,
-    ))!['id']);
-
-    Future<Map<String, dynamic>> addItem({
-      required int catId,
-      required String sku,
-      required String name,
-      required String desc,
-      required int pricePaisa,
-      required String station,
-      bool isCombo = false,
-      List<(String, int, bool)> variants = const [],
-      List<int> modIds = const [],
-    }) async {
-      final item = await db.queryOne(
-        '''
-        INSERT INTO menu_items (business_id, category_id, sku, name, description, base_price_paisa, kitchen_station, is_combo)
-        VALUES (@b, @c, @sku, @n, @d, @p, @st, @cmb) RETURNING *
-        ''',
-        params: {'b': bizId, 'c': catId, 'sku': sku, 'n': name, 'd': desc, 'p': pricePaisa, 'st': station, 'cmb': isCombo},
-        session: tx,
-      );
-      final iid = asInt(item!['id']);
-      final varIds = <String, int>{};
-      for (final v in variants) {
-        final vr = await db.queryOne(
-          'INSERT INTO menu_variants (menu_item_id, name, price_delta_paisa, is_default) VALUES (@id, @vn, @pd, @def) RETURNING id',
-          params: {'id': iid, 'vn': v.$1, 'pd': v.$2, 'def': v.$3},
-          session: tx,
-        );
-        varIds[v.$1] = asInt(vr!['id']);
-      }
-      for (final m in modIds) {
-        await db.execute(
-          'INSERT INTO menu_item_modifiers (menu_item_id, modifier_id) VALUES (@iid, @mid)',
-          params: {'iid': iid, 'mid': m},
-          session: tx,
-        );
-      }
-      return {'id': iid, 'variants': varIds};
-    }
-
-    final latte = await addItem(
-      catId: catCoffee,
-      sku: 'COF-LATTE',
-      name: 'Café Latte',
-      desc: 'Double espresso with velvety steamed milk',
-      pricePaisa: 55000, // PKR 550
-      station: 'espresso_bar',
-      variants: [('Regular', 0, true), ('Large', 15000, false)],
-      modIds: [modShot, modOat, modVan],
-    );
-    final cap = await addItem(
-      catId: catCoffee,
-      sku: 'COF-CAP',
-      name: 'Cappuccino',
-      desc: 'Rich espresso topped with silky microfoam',
-      pricePaisa: 52000,
-      station: 'espresso_bar',
-      variants: [('Regular', 0, true), ('Large', 13000, false)],
-      modIds: [modShot, modOat],
-    );
-    final icedMocha = await addItem(
-      catId: catCoffee,
-      sku: 'COF-MOCHA',
-      name: 'Iced Belgian Mocha',
-      desc: 'Espresso, Belgian chocolate, cold milk over ice',
-      pricePaisa: 65000,
-      station: 'espresso_bar',
-      modIds: [modShot, modOat, modVan],
-    );
-    final karak = await addItem(
-      catId: catChai,
-      sku: 'CHAI-KARAK',
-      name: 'Peshawari Karak Chai',
-      desc: 'Slow-brewed cardamom & full cream milk chai',
-      pricePaisa: 28000,
-      station: 'espresso_bar',
-      variants: [('Cup', 0, true), ('Mug', 10000, false)],
-    );
-    final water = await addItem(
-      catId: catChai,
-      sku: 'DRK-WATER',
-      name: 'Mineral Water 500mL',
-      desc: 'Chilled bottled water',
-      pricePaisa: 12000,
-      station: 'espresso_bar',
-    );
-    final panini = await addItem(
-      catId: catKitchen,
-      sku: 'KIT-PANINI',
-      name: 'Grilled Chicken Panini',
-      desc: 'Chargrilled chicken, pesto & cheddar on sourdough',
-      pricePaisa: 95000,
-      station: 'hot_kitchen',
-      modIds: [modCheese],
-    );
-    final croissant = await addItem(
-      catId: catBakery,
-      sku: 'BAK-CROIS',
-      name: 'French Butter Croissant',
-      desc: 'Flaky warm croissant baked fresh daily',
-      pricePaisa: 42000,
-      station: 'bakery',
-    );
-    final morningCombo = await addItem(
-      catId: catBakery,
-      sku: 'CMB-MORNING',
-      name: 'Morning Brew Combo',
-      desc: 'Regular Café Latte + Fresh Butter Croissant',
-      pricePaisa: 85000,
-      station: 'espresso_bar',
-      isCombo: true,
-    );
-
-    // Combo components
-    final latteRegVarId = (latte['variants'] as Map<String, int>)['Regular']!;
-    await db.execute(
-      '''
-      INSERT INTO combo_components (combo_item_id, component_item_id, component_variant_id, quantity)
-      VALUES (@cmb, @latte, @lvar, 1), (@cmb, @crois, NULL, 1)
-      ''',
-      params: {
-        'cmb': morningCombo['id'],
-        'latte': latte['id'],
-        'lvar': latteRegVarId,
-        'crois': croissant['id'],
-      },
-      session: tx,
-    );
-
-    // Recipes (e.g. Café Latte Regular = 200 mL milk + 18 g coffee beans!)
+    // Standard Recipes (e.g. White Latte Regular = 200 mL milk + 18 g coffee beans)
     Future<void> seedRecipe(int menuItemId, int? variantId, List<(String, double, String)> ings) async {
       final rec = await db.queryOne(
         'INSERT INTO recipes (menu_item_id, variant_id, notes) VALUES (@mid, @vid, \'Standard recipe\') RETURNING id',
@@ -424,14 +271,15 @@ Future<void> seedDatabase(AppContext ctx, {String? templatesDir, bool writeTempl
       }
     }
 
-    await seedRecipe(latte['id'] as int, latteRegVarId, [('ING-MILK', 200, 'mL'), ('ING-BEANS', 18, 'g')]);
-    await seedRecipe(latte['id'] as int, (latte['variants'] as Map<String, int>)['Large'], [('ING-MILK', 280, 'mL'), ('ING-BEANS', 24, 'g')]);
-    await seedRecipe(cap['id'] as int, null, [('ING-MILK', 150, 'mL'), ('ING-BEANS', 18, 'g')]);
-    await seedRecipe(icedMocha['id'] as int, null, [('ING-MILK', 200, 'mL'), ('ING-BEANS', 18, 'g'), ('ING-CHOC', 30, 'mL')]);
-    await seedRecipe(karak['id'] as int, null, [('ING-MILK', 180, 'mL'), ('ING-TEA', 10, 'g'), ('ING-SUGAR', 15, 'g')]);
-    await seedRecipe(water['id'] as int, null, [('ING-WATER', 1, 'pcs')]);
-    await seedRecipe(panini['id'] as int, null, [('ING-CHICKEN', 150, 'g'), ('ING-BREAD', 2, 'pcs')]);
-    await seedRecipe(croissant['id'] as int, null, [('ING-CROISSANT', 1, 'pcs')]);
+    final latteId = itemIds['COF-LATTE']!;
+    final latteRegVarId = variantIds['COF-LATTE']?['Regular'];
+    await seedRecipe(latteId, latteRegVarId, [('ING-MILK', 200, 'mL'), ('ING-BEANS', 18, 'g')]);
+    await seedRecipe(itemIds['COF-CAP']!, null, [('ING-MILK', 150, 'mL'), ('ING-BEANS', 18, 'g')]);
+    await seedRecipe(itemIds['COF-MOCHA']!, null, [('ING-MILK', 200, 'mL'), ('ING-BEANS', 18, 'g'), ('ING-CHOC', 30, 'mL')]);
+    await seedRecipe(itemIds['CHAI-KARAK']!, null, [('ING-MILK', 180, 'mL'), ('ING-TEA', 10, 'g'), ('ING-SUGAR', 15, 'g')]);
+    await seedRecipe(itemIds['DRK-WATER']!, null, [('ING-WATER', 1, 'pcs')]);
+    await seedRecipe(itemIds['KIT-PANINI']!, null, [('ING-CHICKEN', 150, 'g'), ('ING-BREAD', 2, 'pcs')]);
+    await seedRecipe(itemIds['BAK-CROIS']!, null, [('ING-CROISSANT', 1, 'pcs')]);
 
     // Promotions
     await db.execute(

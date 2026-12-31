@@ -76,12 +76,28 @@ void main() {
   test('Auto P&L, Auto SJL/CJL/GL, Punch More + KOT, and 100% Reconciled Item-Wise & Summary Comparison', () async {
     final ownerTok = (await login('owner', 'owner123'))['token'] as String;
 
-    // Fetch menu & add a dedicated Classic Burger item @ PKR 650 (65,000 paisa)
+    // Verify complete 26-category, 170-item official Voila Cafe menu is seeded with descriptions & pizza sizes
     final menu = jsonDecode((await apiGet('/api/menu', ownerTok)).body) as Map<String, dynamic>;
     final cats = (menu['categories'] as List).cast<Map<String, dynamic>>();
-    final kitchenCatId = (cats.firstWhere((c) => c['name'].toString().contains('Sandwiches'))['id'] as num).toInt();
     final existingItems = (menu['items'] as List).cast<Map<String, dynamic>>();
-    final coffee = existingItems.first;
+    expect(cats.length, 26);
+    expect(existingItems.length, 170);
+
+    final crownPizza = existingItems.firstWhere((i) => i['sku'] == 'SPZ-CROWN');
+    expect(crownPizza['base_price_paisa'], 144900);
+    expect((crownPizza['variants'] as List).length, 3);
+    expect(crownPizza['description'].toString(), contains('Voila Special Sauce'));
+
+    final hiTea = existingItems.firstWhere((i) => i['sku'] == 'PLT-HITEA');
+    expect(hiTea['base_price_paisa'], 209900);
+    expect(hiTea['description'].toString(), contains('3 Mini Pizzas'));
+    expect(hiTea['description'].toString(), contains('2 Drinks of Choice'));
+
+    final tbone = existingItems.firstWhere((i) => i['sku'] == 'STK-TBONE');
+    expect(tbone['base_price_paisa'], 350000);
+
+    final kitchenCatId = (cats.firstWhere((c) => c['name'].toString().contains('Sandwiches'))['id'] as num).toInt();
+    final coffee = existingItems.firstWhere((i) => i['sku'] == 'COF-CAP');
 
     final burgerResp = await apiPost('/api/menu/items', ownerTok, {
       'category_id': kitchenCatId,
